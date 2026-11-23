@@ -1,0 +1,3 @@
+# kad
+
+KAD is a Kunpeng platform acceleration driver for GNU GCC and GCC for openEuler, automatically selecting applicable optimizations according to compilation scenarios.
