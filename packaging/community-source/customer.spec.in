@@ -1,0 +1,135 @@
+# The source bundle version is independent of the existing RPM version.
+%global kad_bundle_version @BUNDLE_VERSION@
+%global kad_component_version @COMPONENT_VERSION@
+# The build retains debug data separately and signs the stripped ELF files.
+# The packaged ELF files do not generate a debuginfo RPM.
+%global debug_package %{nil}
+# The package build uses both development interfaces.
+%{!?kad_oe_buildrequires:%global kad_oe_buildrequires @OE_BUILDREQUIRES@}
+%{!?kad_gnu_buildrequires:%global kad_gnu_buildrequires @GNU_BUILDREQUIRES@}
+%{!?kad_oe_gcc:%global kad_oe_gcc @OE_GCC@}
+%{!?kad_oe_gxx:%global kad_oe_gxx @OE_GXX@}
+%{!?kad_oe_extension_include:%global kad_oe_extension_include %{_includedir}/gcc-oe14-extension/1}
+%{!?kad_gnu_gcc:%global kad_gnu_gcc @GNU_GCC@}
+%{!?kad_gnu_gxx:%global kad_gnu_gxx @GNU_GXX@}
+%{!?kad_oe_gfortran:%global kad_oe_gfortran @OE_GFORTRAN@}
+%{!?kad_gnu_gfortran:%global kad_gnu_gfortran @GNU_GFORTRAN@}
+Name: kad
+Version: @RPM_VERSION@
+Release: @RPM_RELEASE@%{?dist}
+Summary: Compiler optimization component for GCC
+License: GPL-3.0-or-later AND MIT
+URL: @PROJECT_URL@
+ExclusiveArch: aarch64
+Source0: %{name}-%{kad_bundle_version}.tar.gz
+BuildRequires: python3, diffutils, gcc-c++, cmake >= 3.20, make, openssl, openssl-devel, binutils
+BuildRequires: nlohmann-json-devel >= 3.11.2
+BuildRequires: %{kad_oe_buildrequires}
+BuildRequires: gcc-oe14-extension-devel = 1
+BuildRequires: %{kad_gnu_buildrequires}
+Requires: openssl-libs
+Requires: binutils >= 2.36
+AutoProv: no
+# RPM generates this self-dependency for config files even with AutoProv off.
+Provides: config(%{name}) = %{version}-%{release}
+
+%description
+KAD selects applicable compiler optimizations for the compilation scenario.
+It works with an installed, compatible GCC for openEuler or GNU GCC toolchain.
+
+%prep
+%setup -q -n %{name}-%{kad_bundle_version}
+
+%build
+request_dir="%{?kad_unsigned_request_dir}"
+signatures_dir="%{?kad_signatures_dir}"
+maintainer_key="%{?kad_maintainer_signing_key}"
+if [ -n "%{?kad_signing_key}" ]; then
+    echo 'kad_signing_key is disabled. Supply detached signatures for release packaging.' >&2
+    exit 1
+fi
+if [ -n "$maintainer_key" ]; then
+    if [ -e release/signing-policy.json ]; then
+        echo 'This source package requires detached signing with the configured release service.' >&2
+        exit 1
+    fi
+    if [ -n "$request_dir" ] || [ -n "$signatures_dir" ]; then
+        echo 'kad_maintainer_signing_key requires an independent maintainer build.' >&2
+        exit 1
+    fi
+    set -- --use-maintainer-key --private-key "$maintainer_key"
+elif [ -z "$request_dir" ]; then
+    echo 'Supply kad_unsigned_request_dir for the detached signing workflow.' >&2
+    exit 1
+else
+    if [ -e release/signing-policy.json ]; then
+        if [ -z "%{?kad_release_public_key}" ] || [ -z "%{?kad_release_key_sha256}" ]; then
+            echo 'Configure kad_release_public_key and kad_release_key_sha256 for this source package.' >&2
+            exit 1
+        fi
+        set -- --public-key "%{?kad_release_public_key}" --expected-key-sha256 "%{?kad_release_key_sha256}"
+    else
+        set -- --public-key "$PWD/release/signer.pem"
+    fi
+    set -- "$@" --source-archive "%{SOURCE0}"
+    if [ -n "$signatures_dir" ]; then
+        set -- "$@" --request "$request_dir" --signatures "$signatures_dir"
+    else
+        set -- "$@" --prepare-request "$request_dir"
+    fi
+fi
+python3 packaging/community-source/build-customer-product.py \
+    --input "$PWD/release/customer-build-input.json" --source "$PWD" \
+    --work "$PWD/customer-build" "$@" \
+    --oe-gcc "%{kad_oe_gcc}" --oe-gxx "%{kad_oe_gxx}" \
+    --oe-extension-include "%{kad_oe_extension_include}" --oe-gfortran "%{kad_oe_gfortran}" \
+    --gnu-gcc "%{kad_gnu_gcc}" --gnu-gxx "%{kad_gnu_gxx}" --gnu-gfortran "%{kad_gnu_gfortran}" \
+    %{?kad_gnu_plugin_include:--gnu-plugin-include "%{kad_gnu_plugin_include}"} \
+    --jobs %{?_smp_build_ncpus}%{!?_smp_build_ncpus:2}
+
+%install
+if [ -n "%{?kad_unsigned_request_dir}" ] && [ -z "%{?kad_signatures_dir}" ]; then
+    echo 'Detached signatures are required for packaging. Use rpmbuild -bc to prepare a request.' >&2
+    exit 1
+fi
+test -d customer-build/payload
+mkdir -p %{buildroot}
+cp -a customer-build/payload/. %{buildroot}/
+install -d -m 0755 %{buildroot}%{_sysconfdir}/pki/kad %{buildroot}%{_sysconfdir}/kad
+install -d -m 0755 %{buildroot}%{_docdir}/kad
+install -m 0644 packaging/community-source/README.package.md %{buildroot}%{_docdir}/kad/README.md
+install -m 0644 packaging/community-source/README.package.en.md %{buildroot}%{_docdir}/kad/README.en.md
+install -m 0644 packaging/community-source/CUSTOMER.md %{buildroot}%{_docdir}/kad/
+install -D -m 0644 packaging/community-source/KADGNU.cmake %{buildroot}%{_datadir}/kad/cmake/KADGNU.cmake
+install -d -m 0755 %{buildroot}%{_datadir}/kad/first-use/kad14_gnu
+install -m 0644 packaging/community-source/kad-first-use.sh %{buildroot}%{_datadir}/kad/first-use/
+install -m 0644 tests/kad14_gnu/cases.h tests/kad14_gnu/check.c tests/kad14_gnu/kernels.c \
+    %{buildroot}%{_datadir}/kad/first-use/kad14_gnu/
+
+%check
+# Compare the final buildroot, after RPM buildroot policy scripts, with the verified bytes.
+cmp customer-build/payload/usr/bin/kadctl %{buildroot}%{_bindir}/kadctl
+diff --no-dereference -qr customer-build/payload/usr/lib64/kad %{buildroot}%{_libdir}/kad
+
+%posttrans
+%{_bindir}/kadctl package install --source %{_libdir}/kad/releases/%{kad_component_version}/generation
+
+%preun
+if [ "$1" -eq 0 ]; then
+    %{_bindir}/kadctl package erase || {
+        echo 'KAD removal stopped. Finish active builds and release project pins, then retry. For an integrity error, restore valid state before retrying.' >&2
+        exit 1
+    }
+fi
+
+%files
+%{_bindir}/kadctl
+%{_libdir}/kad
+%{_datadir}/kad
+%license %{_datadir}/licenses/kad
+%doc %{_docdir}/kad
+%dir %{_sysconfdir}/kad
+%config(noreplace) %{_sysconfdir}/gcc-optimization-provider.conf
+%config(noreplace) %{_sysconfdir}/kad/install.conf
+%dir %{_sysconfdir}/pki/kad
+%config(noreplace) %{_sysconfdir}/pki/kad/*.pem

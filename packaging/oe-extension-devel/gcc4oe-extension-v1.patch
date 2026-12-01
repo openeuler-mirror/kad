@@ -1,0 +1,3102 @@
+diff --git a/bolt-plugin/Makefile.am b/bolt-plugin/Makefile.am
+index c21999237..e5fa6cc69 100644
+--- a/bolt-plugin/Makefile.am
++++ b/bolt-plugin/Makefile.am
+@@ -18,7 +18,8 @@ libexecsub_LTLIBRARIES = libbolt_plugin.la
+ gcc_build_dir = @gcc_build_dir@
+ in_gcc_libs = $(foreach lib, $(libexecsub_LTLIBRARIES), $(gcc_build_dir)/$(lib))
+ 
+-libbolt_plugin_la_SOURCES = bolt-plugin.cc
++libbolt_plugin_la_SOURCES = bolt-plugin.cc guard-preservation.h
++bolt-plugin.lo: $(srcdir)/guard-preservation.h
+ # Note that we intentionally override the bindir supplied by ACX_LT_HOST_FLAGS.
+ libbolt_plugin_la_LDFLAGS = $(AM_LDFLAGS) \
+ 	$(lt_host_flags) -module -bindir $(libexecsubdir)
+@@ -41,3 +42,9 @@ libbolt_plugin_la_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
+ 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(AM_CXXFLAGS) ${AM_CPPFLAGS} $(CXXFLAGS) \
+ 	$(libbolt_plugin_la_LDFLAGS) $(LTLDFLAGS) -o $@
+ 
++
++
++.PHONY: check-oe-guard
++check-oe-guard: all-am
++	python3 $(srcdir)/testsuite/test-guard-preservation.py --cc "$(CC)" \
++	  --plugin "$$(pwd)/.libs/libbolt_plugin.so" --ld "$(LD)" $(if $(OE_TEST_BOLT),--real-bolt "$(OE_TEST_BOLT)")
+diff --git a/bolt-plugin/Makefile.in b/bolt-plugin/Makefile.in
+index 0a58abc45..447a29d4a 100644
+--- a/bolt-plugin/Makefile.in
++++ b/bolt-plugin/Makefile.in
+@@ -350,7 +350,8 @@ AM_LDFLAGS = @ac_bolt_plugin_ldflags@
+ AM_LIBTOOLFLAGS = --tag=disable-static
+ libexecsub_LTLIBRARIES = libbolt_plugin.la
+ in_gcc_libs = $(foreach lib, $(libexecsub_LTLIBRARIES), $(gcc_build_dir)/$(lib))
+-libbolt_plugin_la_SOURCES = bolt-plugin.cc
++libbolt_plugin_la_SOURCES = bolt-plugin.cc guard-preservation.h
++bolt-plugin.lo: $(srcdir)/guard-preservation.h
+ # Note that we intentionally override the bindir supplied by ACX_LT_HOST_FLAGS.
+ libbolt_plugin_la_LDFLAGS = $(AM_LDFLAGS) $(lt_host_flags) -module \
+ 	-bindir $(libexecsubdir) $(if $(wildcard \
+@@ -683,3 +684,9 @@ override LDFLAGS := $(filter-out -fsanitize=address,$(LDFLAGS))
+ # Tell versions [3.59,3.63) of GNU make to not export all variables.
+ # Otherwise a system limit (for SysV at least) may be exceeded.
+ .NOEXPORT:
++
++
++.PHONY: check-oe-guard
++check-oe-guard: all-am
++	python3 $(srcdir)/testsuite/test-guard-preservation.py --cc "$(CC)" \
++	  --plugin "$$(pwd)/.libs/libbolt_plugin.so" --ld "$(LD)" $(if $(OE_TEST_BOLT),--real-bolt "$(OE_TEST_BOLT)")
+diff --git a/bolt-plugin/bolt-plugin.cc b/bolt-plugin/bolt-plugin.cc
+index f65011fd1..ded06bee6 100644
+--- a/bolt-plugin/bolt-plugin.cc
++++ b/bolt-plugin/bolt-plugin.cc
+@@ -107,6 +107,8 @@ using LIBIBERTY::lrealpath;
+ #include <string>
+ #include <map>
+ #include <set>
++#include <sstream>
++#include "guard-preservation.h"
+ 
+ using std::vector;
+ using std::string;
+@@ -308,7 +310,7 @@ file_exist (const char *file_name)
+ 
+ /* Popen run cmd, use safe character set for whitelist verification.  */
+ 
+-static void
++static bool
+ popen_run (const string& cmd)
+ {
+   for (const char &ch : cmd)
+@@ -347,14 +349,26 @@ popen_run (const string& cmd)
+ 	    }
+ 	  MSG_INFO ("%s", result_buf);
+ 	}
+-      pclose (fd);
++      return pclose (fd) == 0;
+     }
++  return false;
+ }
+ 
+ /* Generate bolt optimize command.  */
+ 
++static void
++guarded_bolt_error (const char *failure)
++{
++  /* Cleanup owns the output BFD.  LDPL_FATAL can reenter xexit.  */
++  if (message)
++    message (LDPL_ERROR, "BOLT-PLUGIN-ERROR: %s", failure);
++  else
++    fprintf (stderr, "BOLT-PLUGIN-ERROR: %s\n", failure);
++  _exit (EXIT_FAILURE);
++}
++
+ static string
+-generate_bolt_cmd ()
++generate_bolt_cmd (const bolt_guard_map &original)
+ {
+   string new_binary = tmp_out_file_name + ".bolt";
+   string cmd;
+@@ -393,6 +407,9 @@ generate_bolt_cmd ()
+       MSG_INFO ("Using the default llvm-bolt optimization option,"
+ 		" manually specify this option by -fbolt-option.  ");
+     }
++  if (const char *failure = bolt_preserve_guard (original,
++						bolt_optimize_options, cmd))
++    guarded_bolt_error (failure);
+   return cmd;
+ }
+ 
+@@ -401,13 +418,25 @@ generate_bolt_cmd ()
+ static void
+ do_bolt_opt ()
+ {
+-  string cmd = generate_bolt_cmd ();
++  const bolt_guard_map original (tmp_out_file_name);
++  string cmd = generate_bolt_cmd (original);
+   if (cmd.empty ())
+     {
+       return;
+     }
+-  popen_run (cmd);
+   string new_binary = tmp_out_file_name + ".bolt";
++  if (!original.spans.empty ())
++    {
++      if (unlink (new_binary.c_str ()) && errno != ENOENT)
++	guarded_bolt_error ("cannot remove previous optimizer output");
++      if (!popen_run (cmd) || !bolt_publish_guarded (original, tmp_out_file_name, new_binary))
++	{
++	  unlink (new_binary.c_str ());
++	  guarded_bolt_error ("optimizer failed or dropped required guard resources");
++	}
++      return;
++    }
++  popen_run (cmd);
+   if (file_exist (new_binary.c_str ()))
+     {
+       cmd = "mv -f " + tmp_out_file_name + " " + tmp_out_file_name + ".orig";
+diff --git a/bolt-plugin/guard-preservation.h b/bolt-plugin/guard-preservation.h
+new file mode 100644
+index 000000000..6122fca9a
+--- /dev/null
++++ b/bolt-plugin/guard-preservation.h
+@@ -0,0 +1,148 @@
++/* Native BOLT must preserve the helpers of an already protected executable.
++   SPDX-License-Identifier: GPL-3.0-or-later  */
++#ifndef GCC_BOLT_GUARD_PRESERVATION_H
++#define GCC_BOLT_GUARD_PRESERVATION_H
++
++#ifdef __ELF__
++#include <elf.h>
++#endif
++
++struct bolt_guard_span
++{
++  off_t offset, length;
++  uint64_t flags;
++  bool zero_fill;
++};
++struct bolt_guard_map
++{
++  std::map<std::string, bolt_guard_span> spans;
++  off_t file_size = 0;
++  unsigned index = 0;
++  bool invalid = true;
++  int fd;
++  explicit bolt_guard_map (const std::string &);
++  ~bolt_guard_map () { if (fd >= 0) close (fd); }
++  bolt_guard_map (const bolt_guard_map &) = delete;
++  bolt_guard_map &operator= (const bolt_guard_map &) = delete;
++};
++
++/* simple-object supplies the ordered section names.  For the protected
++   native ELF64 format also distinguish zero-fill from file-backed bytes.  */
++static int
++bolt_guard_section (void *data, const char *name, off_t offset, off_t length)
++{
++  auto &g = *static_cast<bolt_guard_map *> (data);
++  ++g.index;
++  if (strncmp (name, ".kad.guard.", 11) || !name[11])
++    return 1;
++  g.invalid = true;
++#ifdef __ELF__
++  Elf64_Ehdr eh;
++  Elf64_Shdr sh;
++  if (pread (g.fd, &eh, sizeof eh, 0) != sizeof eh
++      || eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_shentsize != sizeof sh
++      || eh.e_shoff > (uint64_t) g.file_size
++      || (uint64_t) (g.file_size - eh.e_shoff) / sizeof sh <= g.index
++      || pread (g.fd, &sh, sizeof sh, eh.e_shoff + g.index * sizeof sh) != sizeof sh
++      || sh.sh_offset != (uint64_t) offset || sh.sh_size != (uint64_t) length
++      || (sh.sh_type != SHT_PROGBITS && sh.sh_type != SHT_NOBITS))
++    return 0;
++  bool zero_fill = sh.sh_type == SHT_NOBITS;
++  if (length < 0 || (!zero_fill && (offset < 0 || offset > g.file_size
++				    || length > g.file_size - offset)))
++    return 0;
++  g.invalid = !g.spans.emplace (name, bolt_guard_span {offset, length, sh.sh_flags,
++						      zero_fill}).second;
++#endif
++  return !g.invalid;
++}
++
++bolt_guard_map::bolt_guard_map (const std::string &path)
++  : fd (open (path.c_str (), O_RDONLY | O_CLOEXEC))
++{
++  struct stat st;
++  if (fd < 0 || fstat (fd, &st) || !S_ISREG (st.st_mode))
++    return;
++  file_size = st.st_size;
++  const char *failure;
++  int err;
++  auto object = simple_object_start_read (fd, 0, NULL, &failure, &err);
++  if (object)
++    {
++      invalid = false;
++      failure = simple_object_find_sections (object, bolt_guard_section, this, &err);
++      simple_object_release_read (object);
++      invalid |= failure != NULL;
++    }
++}
++
++static bool
++bolt_guards_match (const bolt_guard_map &before, const bolt_guard_map &after)
++{
++  if (before.invalid || after.invalid || before.spans.size () != after.spans.size ())
++    return false;
++  for (const auto &section : before.spans)
++    {
++      auto found = after.spans.find (section.first);
++      const bolt_guard_span &s = section.second;
++      if (found == after.spans.end () || s.length != found->second.length
++	  || s.flags != found->second.flags || s.zero_fill != found->second.zero_fill)
++	return false;
++      for (off_t at = 0; !s.zero_fill && at < s.length;)
++	{
++	  char a[4096], b[sizeof a];
++	  size_t count = std::min<off_t> (sizeof a, s.length - at);
++	  if (pread (before.fd, a, count, s.offset + at) != (ssize_t)count
++	      || pread (after.fd, b, count, found->second.offset + at) != (ssize_t)count
++	      || memcmp (a, b, count))
++	    return false;
++	  at += count;
++	}
++    }
++  return true;
++}
++
++static const char *
++bolt_preserve_guard (const bolt_guard_map &original, const std::string &options,
++		     std::string &command)
++{
++  if (original.invalid)
++    return "cannot inspect optimizer input sections";
++  if (!original.spans.empty ())
++    {
++      std::istringstream tokens (options);
++      std::string token;
++      while (tokens >> token)
++	{
++	  size_t first = token.find_first_not_of ('-');
++	  if (first != std::string::npos
++	      && token.compare (first, 10, "skip-funcs") == 0
++	      && (token.size () == first + 10 || token[first + 10] == '='))
++	    return "explicit optimizer selection conflicts with required input preservation";
++	}
++      command += " -skip-funcs=__kad_guard_.+";
++    }
++  return NULL;
++}
++/* Keep both side products for users of the native optimizer.  Do not move
++   the original out of the way while copying rewritten bytes.  */
++static bool
++bolt_publish_guarded (const bolt_guard_map &original, const std::string &path,
++		      const std::string &rewritten)
++{
++  if (!bolt_guards_match (original, bolt_guard_map (rewritten)))
++    return false;
++  const std::string incoming = path + ".publish." + std::to_string (getpid ());
++  const std::string backup = path + ".orig";
++  if (link (rewritten.c_str (), incoming.c_str ()))
++    return false;
++  bool ok = !link (path.c_str (), backup.c_str ());
++  if (!ok && errno == EEXIST)
++    ok = !link (path.c_str (), (backup + "." + std::to_string (getpid ())).c_str ());
++  if (ok)
++    ok = !rename (incoming.c_str (), path.c_str ());
++  if (!ok)
++    unlink (incoming.c_str ());
++  return ok;
++}
++#endif
+diff --git a/bolt-plugin/testsuite/test-guard-preservation.py b/bolt-plugin/testsuite/test-guard-preservation.py
+new file mode 100644
+index 000000000..7b59791ec
+--- /dev/null
++++ b/bolt-plugin/testsuite/test-guard-preservation.py
+@@ -0,0 +1,146 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Check only the controlled guard-preservation interface on native BOLT."""
++import argparse
++import hashlib
++import json
++import os
++import shlex
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--plugin', required=True)
++    parser.add_argument('--work')
++    parser.add_argument('--cc')
++    parser.add_argument('--real-bolt')
++    parser.add_argument('--object')
++    parser.add_argument('--guard-object')
++    parser.add_argument('--ld', required=True)
++    args = parser.parse_args()
++    ld_command = shlex.split(args.ld)
++    if not ld_command or not shutil.which(ld_command[0]):
++        parser.error('cannot resolve --ld executable')
++    ld_command[0] = str(Path(shutil.which(ld_command[0])).resolve())
++    root = Path(args.work or tempfile.mkdtemp(prefix='guard-check.', dir='.')).resolve()
++    root.mkdir(parents=True, exist_ok=True)
++    if args.cc:
++        cc = shlex.split(args.cc)
++        args.object = root / 'input.o'
++        args.guard_object = root / 'guard.o'
++        main = root / 'input.c'
++        guard = root / 'guard.c'
++        main.write_text('int __attribute__((noinline)) work(int x) {return x+1;}\n'
++                        'int main(void) { return work(1)-2; }\n')
++        guard.write_text('int __attribute__((section(".kad.guard.text.fixture")))\n'
++                         '__kad_guard_fixture(void) {return 0;}\n'
++                         'const int __attribute__((section(".kad.guard.data.fixture")))\n'
++                         '__kad_guard_data = 42;\n'
++                         '__asm__(".pushsection .kad.guard.empty.fixture,\\"a\\",%progbits\\n"'
++                         '        ".popsection\\n"'
++                         '        ".pushsection .kad.guard.bss.fixture,\\"aw\\",%nobits\\n"'
++                         '        ".zero 4096\\n.popsection");\n')
++        for source, obj in ((main, args.object), (guard, args.guard_object)):
++            subprocess.run(cc + ['-O0', '-c', str(source), '-o', str(obj)], check=True)
++    if not args.object or not args.guard_object:
++        parser.error('provide --cc or both input objects')
++    records = []
++    cases = ['guard-default', 'guard-custom', 'plain-custom',
++                 'guard-stripped', 'guard-conflict', 'guard-provider-fails',
++                 'guard-incomplete', 'guard-stale', 'guard-subset', 'guard-change']
++    if args.real_bolt:
++        cases.append('guard-real')
++    for name in cases:
++        work = root / name
++        work.mkdir()
++        bin_dir = work / 'bin'
++        bin_dir.mkdir()
++        output = work / 'app'
++        profile = work / 'input.fdata'
++        profile.write_text('1 work 0 1 work 0 0 1\n')
++        provider = ('#!' + sys.executable + '\nimport json,shutil,sys\n'
++                    'a=sys.argv[1:];o=a[a.index("-o")+1];i=a[a.index("-o")-1]\n'
++                    'open(' + repr(str(work / 'provider.argv'))
++                    + ',"w").write(json.dumps(a))\nshutil.copy(i,o)\n')
++        if name in ('guard-provider-fails', 'guard-incomplete', 'guard-stale',
++                    'guard-subset', 'guard-change'):
++            # Save the real linked input before simulating a failed, incomplete
++            # or stale post-link result.  The output must retain these bytes.
++            provider = provider.replace('shutil.copy(i,o)',
++                                        'shutil.copy(i,' + repr(str(work / 'input.elf')) + ')')
++            if name == 'guard-subset':
++                provider += "import subprocess;subprocess.run(['objcopy','--remove-section=.kad.guard.data.fixture',i,o],check=True)\n"
++            elif name == 'guard-change':
++                changed = str(work / 'changed')
++                provider += ('import subprocess;open(' + repr(changed) + ",'wb').write(b'abcd');"
++                             + "subprocess.run(['objcopy','--update-section'," + repr('.kad.guard.data.fixture=' + changed) + ',i,o],check=True)\n')
++            elif name != 'guard-stale':
++                provider += "open(o,'wb').write(b'partial')\n"
++            if name == 'guard-provider-fails':
++                provider += 'sys.exit(9)\n'
++            if name == 'guard-stale':
++                Path(str(output) + '.bolt').write_bytes(b'stale')
++        if name == 'guard-real':
++            (bin_dir / 'llvm-bolt').symlink_to(Path(args.real_bolt).resolve(strict=True))
++        else:
++            (bin_dir / 'llvm-bolt').write_text(provider)
++            (bin_dir / 'llvm-bolt').chmod(0o700)
++        env = {'PATH': str(bin_dir) + os.pathsep + '/usr/bin:/bin',
++               'LANG': 'C', 'LC_ALL': 'C', 'COLLECT_GCC': '/usr/bin/gcc',
++               'COLLECT_GCC_OPTIONS': "'-fbolt-use=" + str(profile)
++               + "' '-o' '" + str(output) + "'"}
++        command = ld_command + ['--plugin', str(Path(args.plugin).resolve()),
++                                '--emit-relocs', '-e', 'main', '-o', str(output),
++                                str(Path(args.object).resolve())]
++        guarded = name.startswith('guard-')
++        if guarded:
++            command.append(str(Path(args.guard_object).resolve()))
++        if name == 'guard-stripped':
++            command.append('-s')
++        if name == 'guard-real':
++            env['COLLECT_GCC_OPTIONS'] += " '-fbolt-option=-reorder-functions=none'"
++        if name in ('guard-custom', 'plain-custom', 'guard-conflict'):
++            option = ('-skip-funcs=payload' if name == 'guard-conflict'
++                      else '-reorder-functions=hfsort+')
++            env['COLLECT_GCC_OPTIONS'] += " '-fbolt-option=" + option + "'"
++        result = subprocess.run(command, env=env, capture_output=True, timeout=30)
++        (work / 'ld.stdout').write_bytes(result.stdout)
++        (work / 'ld.stderr').write_bytes(result.stderr)
++        called = (work / 'provider.argv').exists()
++        skips = []
++        if called:
++            actual = json.loads((work / 'provider.argv').read_text())
++            skips = [arg for arg in actual if arg.startswith('-skip-funcs=')]
++        outputs = [Path(str(output) + suffix) for suffix in ('', '.orig', '.bolt')]
++        if name == 'guard-real':
++            passed = result.returncode == 0 and all(p.is_file() for p in outputs)
++        elif name == 'guard-conflict':
++            passed = result.returncode > 0 and not called and not outputs[1].exists()
++        elif name in ('guard-provider-fails', 'guard-incomplete', 'guard-stale',
++                    'guard-subset', 'guard-change'):
++            saved = work / 'input.elf'
++            passed = (called and result.returncode > 0 and saved.is_file()
++                      and output.is_file() and output.read_bytes() == saved.read_bytes()
++                      and not outputs[1].exists() and not outputs[2].exists())
++        else:
++            passed = called and result.returncode == 0 and all(p.is_file() for p in outputs)
++            if passed:
++                digests = {hashlib.sha256(p.read_bytes()).hexdigest() for p in outputs}
++                passed = len(digests) == 1
++            passed = passed and skips == (['-skip-funcs=__kad_guard_.+'] if guarded else [])
++        records.append(dict(case=name, argv=command, rc=result.returncode,
++                            test_double_called=called, real_provider=args.real_bolt if name == 'guard-real' else None,
++                            guard_arguments=skips,
++                            passed=passed))
++        (root / 'results.json').write_text(json.dumps(records, indent=2) + '\n')
++    print(json.dumps(dict(checks=len(records), passed=sum(r['passed'] for r in records))))
++    return 0 if all(r['passed'] for r in records) else 1
++
++
++if __name__ == '__main__':
++    raise SystemExit(main())
+diff --git a/gcc/Makefile.in b/gcc/Makefile.in
+index 2a5a6ec6b..452e2bfcf 100644
+--- a/gcc/Makefile.in
++++ b/gcc/Makefile.in
+@@ -796,7 +796,7 @@ EXTRA_OBJS = @extra_objs@
+ EXTRA_GCC_OBJS =@extra_gcc_objs@
+ 
+ # List of extra libraries that should be linked with the gcc driver.
+-EXTRA_GCC_LIBS = @EXTRA_GCC_LIBS@
++EXTRA_GCC_LIBS = @EXTRA_GCC_LIBS@ $(PLUGINLIBS)
+ 
+ # List of additional header files to install.
+ EXTRA_HEADERS =@extra_headers_list@
+@@ -1291,7 +1291,8 @@ FORTRAN_TARGET_OBJS=@fortran_target_objs@
+ RUST_TARGET_OBJS=@rust_target_objs@
+ 
+ # Object files for gcc many-languages driver.
+-GCC_OBJS = gcc.o gcc-main.o ggc-none.o gcc-urlifier.o options-urls.o
++GCC_OBJS = gcc.o gcc-main.o ggc-none.o gcc-urlifier.o options-urls.o \
++ oe-driver-extension.o oe-provider.o
+ 
+ c-family-warn = $(STRICT_WARN)
+ 
+@@ -1697,6 +1698,9 @@ OBJS = \
+ 	target-globals.o \
+ 	targhooks.o \
+ 	timevar.o \
++	oe-frontend-extension.o \
++	oe-option-access.o \
++	oe-provider.o \
+ 	toplev.o \
+ 	tracer.o \
+ 	trans-mem.o \
+@@ -3845,7 +3849,28 @@ installdirs:
+ 	$(mkinstalldirs) $(DESTDIR)$(man1dir)
+ 	$(mkinstalldirs) $(DESTDIR)$(man7dir)
+ 
+-PLUGIN_HEADERS = $(TREE_H) $(CONFIG_H) $(SYSTEM_H) coretypes.h $(TM_H) \
++# Fingerprint the native definitions used by the optional role libraries
++# and the stream encoders/decoders they rely on.  This is a format check
++# independent of the identity of the compiler executable.
++oe_extension_layout_inputs = options.h insn-modes.h all-tree.def \
++  $(addprefix $(srcdir)/,opts.h tree-core.h tree.h tree.def tree-pass.h \
++    c-family/c-common.def gimple.h gimple.def gsstruct.def function.h cgraph.h \
++    basic-block.h target.def gimple-iterator.h oe-compiler-extension.h \
++    data-streamer.h gimple-streamer.h tree-streamer.h lto-streamer.h \
++    data-streamer-in.cc data-streamer-out.cc gimple-streamer-in.cc \
++    gimple-streamer-out.cc tree-streamer-in.cc tree-streamer-out.cc \
++    lto-streamer-in.cc lto-streamer-out.cc lto-cgraph.cc) $(lang_tree_files)
++oe-extension-layout.h: $(oe_extension_layout_inputs)
++	LC_ALL=C cat $^ > tmp-oe-extension-inputs
++	set -- `cksum < tmp-oe-extension-inputs`; \
++	  echo "#define OE_EXTENSION_CRC $$1U" > tmp-oe-extension-layout.h; \
++	  echo "#define OE_EXTENSION_BYTES $$2U" >> tmp-oe-extension-layout.h
++	$(SHELL) $(srcdir)/../move-if-change tmp-oe-extension-layout.h $@
++	$(RM) tmp-oe-extension-inputs
++
++oe-driver-extension.o jit/oe-driver-extension.o oe-frontend-extension.o \
++  lto-streamer-out.o lto/lto-common.o: oe-extension-layout.h
++PLUGIN_HEADERS = oe-extension-layout.h $(TREE_H) $(CONFIG_H) $(SYSTEM_H) coretypes.h $(TM_H) \
+   toplev.h $(DIAGNOSTIC_CORE_H) $(BASIC_BLOCK_H) $(HASH_TABLE_H) \
+   tree-ssa-alias.h $(INTERNAL_FN_H) gimple-fold.h tree-eh.h gimple-expr.h \
+   gimple.h is-a.h memmodel.h $(TREE_PASS_H) $(GCC_PLUGIN_H) \
+@@ -4340,6 +4365,12 @@ CHECK_TARGETS = @check_languages@
+ 
+ check: $(CHECK_TARGETS)
+ 
++# Native Linux provider checks can be invoked individually by a package CI.
++.PHONY: check-oe-provider
++check-oe-provider: native
++	@set -e; work=$$(mktemp -d "$$(pwd)/provider-check.XXXXXXXX"); \
++	python3 $(srcdir)/testsuite/oe-provider-lto.py --cc "$(GCC_FOR_TARGET)" --work "$$work"
++
+ check-subtargets: $(patsubst %,%-subtargets,$(CHECK_TARGETS))
+ 
+ # The idea is to parallelize testing of multilibs, for example:
+diff --git a/gcc/c-family/c-common.cc b/gcc/c-family/c-common.cc
+index 0d05694b6..1d2f22ea5 100644
+--- a/gcc/c-family/c-common.cc
++++ b/gcc/c-family/c-common.cc
+@@ -45,6 +45,7 @@ along with GCC; see the file COPYING3.  If not see
+ #include "toplev.h"
+ #include "tree-iterator.h"
+ #include "opts.h"
++#include "oe-compiler-extension.h"
+ #include "gimplify.h"
+ #include "substring-locations.h"
+ #include "spellcheck.h"
+@@ -6094,7 +6095,11 @@ parse_optimize_options (tree args, bool attr_p)
+   for (unsigned i = 1; i < decoded_options_count; ++i)
+     merged_decoded_options[save_opt_count + i] = decoded_options[i];
+ 
+-   /* And apply them.  */
++  /* Restore native defaults before processing the function options.  */
++  if (oe_frontend_extension)
++    oe_frontend_extension->function_options (true);
++
++  /* And apply them.  */
+   decode_options (&global_options, &global_options_set,
+ 		  merged_decoded_options, merged_decoded_options_count,
+ 		  input_location, global_dc, NULL);
+@@ -6102,6 +6107,9 @@ parse_optimize_options (tree args, bool attr_p)
+ 
+   targetm.override_options_after_change();
+ 
++  if (oe_frontend_extension)
++    oe_frontend_extension->function_options (false);
++
+   optimize_args->truncate (0);
+   return ret;
+ }
+diff --git a/gcc/common.opt b/gcc/common.opt
+index 84ee7e483..954e86e44 100644
+--- a/gcc/common.opt
++++ b/gcc/common.opt
+@@ -4240,6 +4240,35 @@ Specialize bounded CFG states using immutable addresses and byte equality facts
+ 
+ ; This comment is to ensure we retain the blank line above.
+ 
++; Optional installed component controls.
++Enum
++Name(kad_mode) Type(int) UnknownError(unknown KAD mode %qs)
++
++EnumValue
++Enum(kad_mode) String(auto) Value(0)
++
++EnumValue
++Enum(kad_mode) String(off) Value(1)
++
++fkad=
++Common Joined RejectNegative Enum(kad_mode) Var(flag_kad_mode) Init(0) Undocumented
++Internal component compatibility control.
++
++; Invocation-local transport, excluded from persistent LTO options by Driver.
++fkad-context-fd=
++Common Driver Joined RejectNegative UInteger IntegerRange(0, 2147483647) Var(flag_kad_context_fd) Init(-1) Undocumented NoDWARFRecord
++Read-only inherited invocation context descriptor.
++
++; Internal selection of an installed component generation.
++fkad-generation=
++Common Driver Joined RejectNegative Var(flag_kad_generation) Undocumented NoDWARFRecord
++Internal installed-component generation reference.
++
++; Invocation-local signed generation/OFD reference; never persist into LTO.
++fkad-install-fd=
++Common Driver Joined RejectNegative UInteger IntegerRange(0, 2147483647) Var(flag_kad_install_fd) Init(-1) Undocumented NoDWARFRecord
++Read-only inherited installed component reference descriptor.
++
+ fipa-value-specialization-clone-budget
+ Common Var(flag_ipa_immutable_clone_budget) Optimization Init(0) EnabledBy(fipa-value-specialization)
+ Consider bounded repeated immutable programs using a dedicated IPA clone profitability budget.
+diff --git a/gcc/doc/install.texi b/gcc/doc/install.texi
+index b7b93c0a8..3f90609c9 100644
+--- a/gcc/doc/install.texi
++++ b/gcc/doc/install.texi
+@@ -3145,6 +3145,28 @@ systems that are running Linux kernel version 5.4 or later.
+ 
+ @end table
+ 
++@subheading Optional optimization provider
++
++On native AArch64 Linux, administrators can register a provider in
++@file{/etc/gcc-optimization-provider.conf}.  Put @samp{version=1} on the
++first line and @samp{provider=/absolute/path} on the second.  The file,
++the provider library and their parent directories must be owned by root
++and must not be writable by group or others.  Build the driver and
++front-end modules with development headers matching the compiler.
++
++Ordinary compilations use native GCC when no provider is registered.
++To select native optimizations explicitly, use @option{-fkad=off}.
++If a link asks for recompilation after a provider change or removal,
++rebuild the affected objects and static libraries from source, then
++relink.  This may also be necessary with @option{-fkad=off}.
++
++From a native Linux build tree, run @samp{make -C gcc check-oe-provider}
++to check ordinary LTO and diagnostics for invalid link inputs.  Run
++@samp{make -C bolt-plugin check-oe-guard} for the BOLT integration tests.
++Set @samp{OE_TEST_BOLT} to the absolute path of a native
++@command{llvm-bolt} to test a real rewrite.  These targets require
++Python 3 and native GNU binutils.
++
+ @section Building a cross compiler
+ 
+ When building a cross compiler, it is not generally possible to do a
+diff --git a/gcc/gcc.cc b/gcc/gcc.cc
+index 3e2b84bfe..dec26ec77 100644
+--- a/gcc/gcc.cc
++++ b/gcc/gcc.cc
+@@ -50,6 +50,10 @@ compilation is specified by a string called a "spec".  */
+ #include "opts-jobserver.h"
+ #include "common/common-target.h"
+ #include "gcc-urlifier.h"
++#include "oe-driver-extension.h"
++#include "kad-install.h"
++#include "lto-section-names.h"
++#include "oe-compiler-extension.h"
+ 
+ #ifndef MATH_LIBRARY
+ #define MATH_LIBRARY "m"
+@@ -425,6 +429,7 @@ static void add_preprocessor_option (const char *, int);
+ static void add_assembler_option (const char *, int);
+ static void add_linker_option (const char *, int);
+ static void process_command (unsigned int, struct cl_decoded_option *);
++static void oe_driver_options ();
+ static int execute (void);
+ static void alloc_args (void);
+ static void clear_args (void);
+@@ -2166,6 +2171,9 @@ static struct temp_name {
+ 
+ static int execution_count;
+ 
++/* The input currently processed, or n_infiles for the link command.  */
++static int input_file_number;
++
+ /* Number of commands that exited with a signal.  */
+ 
+ static int signal_count;
+@@ -3435,6 +3443,15 @@ execute (void)
+       int err;
+       const char *string = commands[i].argv[0];
+ 
++      /* Only compiler consumers and the link chain inherit the optional
++	 invocation descriptors.  In particular, the assembler needs none.  */
++      bool component_consumer = input_file_number == n_infiles;
++      for (const char **arg = commands[i].argv; *arg; ++arg)
++	if (startswith (*arg, "-fkad-context-fd=")
++	    || startswith (*arg, "-fkad-install-fd="))
++	  component_consumer = true;
++      kad_driver_set_inheritance (component_consumer);
++      kad_install_set_inheritance (component_consumer);
+       errmsg = pex_run (pex,
+ 			((i + 1 == n_commands ? PEX_LAST : 0)
+ 			 | (string == commands[i].prog ? PEX_SEARCH : 0)),
+@@ -3606,6 +3623,9 @@ static int n_switches;
+ 
+ static int n_switches_alloc;
+ 
++/* The driver-created partition switch is local to its producer.  */
++static const char *oe_auto_partition;
++
+ /* Set to zero if -fcompare-debug is disabled, positive if it's
+    enabled and we're running the first compilation, negative if it's
+    enabled and we're running the second compilation.  For most of the
+@@ -4802,6 +4822,7 @@ process_command (unsigned int decoded_options_count,
+   gcc_exec_prefix = env.get ("GCC_EXEC_PREFIX");
+ 
+   n_switches = 0;
++  oe_auto_partition = NULL;
+   n_infiles = 0;
+   added_libraries = 0;
+ 
+@@ -5644,6 +5665,10 @@ set_collect_gcc_options (void)
+     {
+       const char *const *args;
+       const char *p, *q;
++      /* Keep the automatic partition on the producer argv, without making it
++	 a final-link option that would bypass the validated WPA veto.  */
++      if (switches[i].part1 == oe_auto_partition)
++	continue;
+       if (!first_time)
+ 	obstack_grow (&collect_obstack, " ", 1);
+ 
+@@ -5716,7 +5741,7 @@ set_collect_gcc_options (void)
+    of characters starting there excluding the suffix .c or whatever.  */
+ 
+ static const char *gcc_input_filename;
+-static int input_file_number;
++
+ size_t input_filename_length;
+ static int basename_length;
+ static int suffixed_basename_length;
+@@ -8338,9 +8363,14 @@ driver::main (int argc, char **argv)
+   if (early_exit)
+     return get_exit_code ();
+ 
++  if (!seen_error ())
++    oe_driver_options ();
++  if (seen_error ())
++    return get_exit_code ();
+   do_spec_on_infiles ();
+   maybe_run_linker (argv[0]);
+   final_actions ();
++  kad_driver_release_context ();
+   return get_exit_code ();
+ }
+ 
+@@ -8375,7 +8405,6 @@ driver::expand_at_files (int *argc, char ***argv) const
+ 
+ /* Decode the command-line arguments from argc/argv into the
+    decoded_options array.  */
+-
+ void
+ driver::decode_argv (int argc, const char **argv)
+ {
+@@ -8555,6 +8584,8 @@ driver::set_up_specs () const
+     do_option_spec (option_default_specs[i].name,
+ 		    option_default_specs[i].spec);
+ 
++  oe_capture_target_request (switches, n_switches);
++
+   /* Process DRIVER_SELF_SPECS, adding any new options to the end
+      of the command line.  */
+ 
+@@ -9059,6 +9090,59 @@ driver::prepare_infiles ()
+   return false;
+ }
+ 
++
++static void
++oe_driver_options ()
++{
++  cl_option_handlers handlers;
++  set_option_handlers (&handlers);
++  oe_driver_view view = {
++    switches, n_switches, n_infiles, have_E != 0, user_specs_head != NULL,
++    &handlers, switch_matches, find_a_program, xputenv,
++    [] (int i) -> const char * {
++      return infiles[i].incompiler ? infiles[i].incompiler->suffix : NULL;
++    },
++    [] (int i) -> const char * {
++      return infiles[i].language && !strcmp (infiles[i].language, "*")
++	     ? infiles[i].name : NULL;
++    },
++    [] () {
++      char *path = find_a_file (&exec_prefixes, LTOPLUGINSONAME, R_OK, false);
++      bool found = path != NULL;
++      free (path);
++      return HAVE_LTO_PLUGIN == 2 && found;
++    }
++  };
++  oe_driver_plan plan = {};
++  plan.context = plan.partition = -1;
++  int install_fd = -1;
++  if (!oe_prepare_invocation (view, &install_fd, &plan))
++    return;
++
++  auto append = [&handlers] (size_t code, const char *arg, int value)
++    {
++      cl_decoded_option option;
++      generate_option (code, arg, value, CL_DRIVER, &option);
++      read_cmdline_option (&global_options, &global_options_set, &option,
++			   UNKNOWN_LOCATION, CL_DRIVER, &handlers, global_dc);
++    };
++  if (install_fd >= 3)
++    append (OPT_fkad_install_fd_, xasprintf ("%d", install_fd), install_fd);
++  if (plan.lto[0])
++    append (OPT_flto_, xstrdup (plan.lto), 1);
++  if (plan.partition >= 0)
++    {
++      int start = n_switches;
++      append (OPT_flto_partition_, oe_partition_argument (plan.partition), plan.partition);
++      if (!seen_error () && n_switches == start + 1)
++	oe_auto_partition = switches[start].part1;
++    }
++  if (plan.context >= 0)
++    append (OPT_fkad_context_fd_, xasprintf ("%d", plan.context), plan.context);
++  alloc_switch ();
++  switches[n_switches].part1 = NULL;
++}
++
+ /* Run the spec machinery on each input file.  */
+ 
+ void
+@@ -9206,6 +9290,45 @@ driver::do_spec_on_infiles () const
+     }
+ }
+ 
++#if HAVE_LTO_PLUGIN > 0
++/* A matching LTO consumer cannot validate which source frontends the driver
++   used for other inputs in this invocation.  Report their layout mismatch to
++   lto-wrapper, which knows whether the linker selected any protected input.  */
++
++static void
++oe_collect_lto_source_role_status (const char *explicit_link_files)
++{
++  bool mismatch = false;
++  if (kad_install_active ())
++    {
++      bool c = false, cxx = false, has_link_input = false;
++      for (int i = 0; i < n_infiles; ++i)
++	{
++	  if (explicit_link_files[i])
++	    has_link_input = true;
++	  if (infiles[i].incompiler)
++	    {
++	      const char *lang = infiles[i].incompiler->suffix;
++	      c |= !strcmp (lang, "@c") || !strcmp (lang, "@cpp-output");
++	      cxx |= !strcmp (lang, "@c++") || !strcmp (lang, "@c++-cpp-output");
++	    }
++	}
++      const auto compatible = [] (const char *name)
++	{
++	  char *path = find_a_program (name);
++	  bool result = kad_driver_frontend_compatible (path);
++	  free (path);
++	  return result;
++	};
++      mismatch = has_link_input && ((c && !compatible ("cc1"))
++				    || (cxx && !compatible ("cc1plus")));
++    }
++  if (mismatch || env.get (OE_LTO_SOURCE_ROLE_MISMATCH_ENV))
++    xputenv (mismatch ? OE_LTO_SOURCE_ROLE_MISMATCH_ENV "=1"
++	    : OE_LTO_SOURCE_ROLE_MISMATCH_ENV "=");
++}
++#endif
++
+ /* If we have to run the linker, do it now.  */
+ 
+ void
+@@ -9300,6 +9423,7 @@ driver::maybe_run_linker (const char *argv0) const
+ 			     "%<-fuse-linker-plugin%>, but %s not found",
+ 			     LTOPLUGINSONAME);
+ 	      linker_plugin_file_spec = convert_white_space (temp_spec);
++	      oe_collect_lto_source_role_status (explicit_link_files);
+ 	    }
+ #endif
+ 	  set_static_spec_shared (&lto_gcc_spec, argv0);
+diff --git a/gcc/jit/Make-lang.in b/gcc/jit/Make-lang.in
+index 99b3d549d..11bd6b13d 100644
+--- a/gcc/jit/Make-lang.in
++++ b/gcc/jit/Make-lang.in
+@@ -140,12 +140,19 @@ jit_OBJS = attribs.o \
+ 	jit/jit-tempdir.o \
+ 	jit/jit-builtins.o \
+ 	jit/jit-spec.o \
++	jit/oe-driver-extension.o \
+ 	gcc.o
+ 
+ ifneq (,$(findstring mingw,$(target)))
+ jit_OBJS += jit/jit-w32.o
+ endif
+ 
++# The embedded driver shares the backend's attachment descriptor.  Compile
++# transport operations without exporting a second standalone-driver identity.
++jit/oe-driver-extension.o: $(srcdir)/oe-driver-extension.cc
++	$(COMPILE) -DKAD_EMBEDDED_DRIVER $<
++	$(POSTCOMPILE)
++
+ # Use strict warnings for this front end.
+ jit-warn = $(STRICT_WARN)
+ 
+diff --git a/gcc/kad-compatibility.h b/gcc/kad-compatibility.h
+new file mode 100644
+index 000000000..bf6973bd5
+--- /dev/null
++++ b/gcc/kad-compatibility.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later  */
++#pragma once
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C"
++{
++#endif
++/* This producer/consumer ABI guarantees the formal retained native reference.
++ * It identifies semantics, never a factory compiler binary.  */
++#define KAD14_CONTROLLED_FORMAT_ABI 2
++  enum
++  {
++    KAD14_COMPILER_OE = 0,
++    KAD14_COMPILER_GNU = 1
++  };
++  enum
++  {
++    KAD14_COMPILER_DRIVER = 0,
++    KAD14_COMPILER_FRONTEND = 1,
++    KAD14_COMPILER_LTO = 2
++  };
++  typedef struct Kad14CompilerAttachV1
++  {
++    uint32_t size, abi_version, family, phase;
++    uint32_t gcc_major, gcc_minor, gcc_patch, bridge_abi;
++    uint32_t pointer_bytes, long_bytes, little_endian, reserved;
++    /* GNU runtime ELF object sizes, in this order: global_options,
++     * global_options_set, targetm, integer_types.  OE sets these to zero.  */
++    uint64_t objects[4];
++  } Kad14CompilerAttachV1;
++  /* OE implements this exported, native compiler-side descriptor.  Core checks
++   * the current executable mapping, never its whole-file digest.  */
++  typedef const Kad14CompilerAttachV1 *(*Kad14OeCompilerAbiV1) (void);
++  typedef int32_t (*Kad14CompilerAttachFnV1) (const Kad14CompilerAttachV1 *);
++  int32_t kad14_compiler_attach_v1 (const Kad14CompilerAttachV1 *);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/gcc/kad-install.h b/gcc/kad-install.h
+new file mode 100644
+index 000000000..d9dbf8bd7
+--- /dev/null
++++ b/gcc/kad-install.h
+@@ -0,0 +1,59 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later  */
++#ifndef GCC_KAD_INSTALL_H
++#define GCC_KAD_INSTALL_H
++/* KAD compatibility shims implemented by the generic provider bootstrap.  */
++#include "bversion.h"
++#include "kad-compatibility.h"
++
++/* The executable roles advertise one native ABI, with the phase set by the
++   caller.  This identifies semantics without binding a compiler image.  */
++constexpr Kad14CompilerAttachV1
++kad_native_compiler_abi (uint32_t phase)
++{
++  return { sizeof (Kad14CompilerAttachV1), 1, KAD14_COMPILER_OE, phase,
++	   BUILDING_GCC_MAJOR, BUILDING_GCC_MINOR, BUILDING_GCC_PATCHLEVEL,
++	   KAD14_CONTROLLED_FORMAT_ABI, sizeof (void *), sizeof (long),
++	   __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, 0, {} };
++}
++extern int kad_install_open (const Kad14CompilerAttachV1 *, const char *, int,
++			     bool inherited_context = false,
++			     bool pin_only = false,
++			     bool require_compatible = false);
++extern bool kad_install_valid_generation (const char *);
++extern bool kad_install_active ();
++extern void *kad_install_extension (unsigned, bool);
++extern void kad_install_decline ();
++extern bool kad_install_customer ();
++extern void *kad_install_symbol (const char *, bool required = true);
++extern int kad_install_transport_fd ();
++extern void kad_install_set_inheritance (bool);
++/* Match the conversion used by the standard plugin loader, without a
++   conditionally-supported object-pointer/function-pointer cast.  */
++template <typename Function>
++inline Function
++kad_function_pointer (void *address)
++{
++  union
++  {
++    void *object;
++    Function function;
++  } value;
++  value.object = address;
++  return value.function;
++}
++/* The inverse view preserves the actual entry address used for same-image
++   validation and borrowed ABI entry fields; it does not resolve a new symbol.
++ */
++template <typename Function>
++inline void *
++kad_object_pointer (Function address)
++{
++  union
++  {
++    void *object;
++    Function function;
++  } value;
++  value.function = address;
++  return value.object;
++}
++#endif
+diff --git a/gcc/lto-opts.cc b/gcc/lto-opts.cc
+index c494cacbd..48fdfcae1 100644
+--- a/gcc/lto-opts.cc
++++ b/gcc/lto-opts.cc
+@@ -30,6 +30,7 @@ along with GCC; see the file COPYING3.  If not see
+ #include "lto-streamer.h"
+ #include "opts.h"
+ #include "toplev.h"
++#include "oe-compiler-extension.h"
+ 
+ /* Append the option piece OPT to the COLLECT_GCC_OPTIONS string
+    set up by OB, appropriately quoted and separated by spaces
+@@ -131,6 +132,19 @@ lto_write_options (void)
+       free (offload_opts);
+     }
+ 
++  /* Common section controls are link-global; the native wrapper merges
++     the producer settings with explicit final-link options.  */
++  if (oe_frontend_extension && oe_frontend_extension->sections ())
++    {
++      append_to_collect_gcc_options (&temporary_obstack, &first_p,
++				     flag_function_sections
++					 ? "-ffunction-sections"
++					 : "-fno-function-sections");
++      append_to_collect_gcc_options (&temporary_obstack, &first_p,
++				     flag_data_sections ? "-fdata-sections"
++							: "-fno-data-sections");
++    }
++
+   /* Output explicitly passed options.  */
+   for (i = 1; i < save_decoded_options_count; ++i)
+     {
+diff --git a/gcc/lto-section-names.h b/gcc/lto-section-names.h
+index 1cdadf36e..3456aa860 100644
+--- a/gcc/lto-section-names.h
++++ b/gcc/lto-section-names.h
+@@ -25,6 +25,11 @@ along with GCC; see the file COPYING3.  If not see
+    name for the functions and static_initializers.  For other types of
+    sections a '.' and the section type are appended.  */
+ #define LTO_SECTION_NAME_PREFIX ".gnu.lto_"
++
++/* The driver reports an incompatible source frontend to lto-wrapper.
++   Ordinary LTO ignores this state.  */
++#define OE_LTO_SOURCE_ROLE_MISMATCH_ENV "COLLECT_GCC_OE_LTO_ROLE_MISMATCH"
++
+ #if OBJECT_FORMAT_MACHO
+ #define OFFLOAD_SECTION_NAME_PREFIX "__GNU_OFFLD_LTO,"
+ #else
+diff --git a/gcc/lto-streamer-out.cc b/gcc/lto-streamer-out.cc
+index 808d821d2..a06ac0ce4 100644
+--- a/gcc/lto-streamer-out.cc
++++ b/gcc/lto-streamer-out.cc
+@@ -48,6 +48,9 @@ along with GCC; see the file COPYING3.  If not see
+ #include "output.h"
+ #include "ipa-utils.h"
+ #include "toplev.h"
++#include "bversion.h"
++#include "oe-compiler-extension.h"
++#include "oe-extension-layout.h"
+ 
+ 
+ static void lto_write_tree (struct output_block*, tree, bool);
+@@ -2703,7 +2706,25 @@ produce_lto_section ()
+   lto_section s
+     = { LTO_major_version, LTO_minor_version, slim_object, 0, 0 };
+   s.set_compression (compression);
++  unsigned char payload[KAD_TU_MAX];
++  unsigned payload_size = (!lto_stream_offload_p && oe_frontend_extension
++			   ? oe_frontend_extension->write_tu (payload, sizeof payload) : 0);
++  if (payload_size > sizeof payload)
++    fatal_error (input_location, "invalid controlled LTO producer record");
++  if (payload_size)
++    {
++      STATIC_ASSERT (LTO_minor_version >= 0 && LTO_minor_version < 0x4000);
++      s.minor_version = KAD_TU_MINOR_BASE - LTO_minor_version;
++      s._padding = KAD_TU_MARKER;
++    }
+   lto_write_data (&s, sizeof s);
++  if (payload_size)
++    {
++      /* Protect the native stream before the consumer reads declarations.  */
++      const uint32_t producer_layout[] = OE_EXTENSION_WORDS;
++      lto_write_data (producer_layout, sizeof producer_layout);
++      lto_write_data (payload, payload_size);
++    }
+   lto_end_section ();
+   destroy_output_block (ob);
+ }
+diff --git a/gcc/lto-wrapper.cc b/gcc/lto-wrapper.cc
+index cfdec660a..255c8c7c7 100644
+--- a/gcc/lto-wrapper.cc
++++ b/gcc/lto-wrapper.cc
+@@ -336,6 +336,17 @@ merge_and_complain (vec<cl_decoded_option> &decoded_options,
+ 	  pie_option = foption;
+ 	  break;
+ 
++	case OPT_ffunction_sections:
++	case OPT_fdata_sections:
++	  /* These are link-global emission settings.  A producer's explicit
++	     negative wins over a positive from another input; the final link
++	     line is appended afterwards and remains authoritative.  */
++	  if (existing_opt == -1)
++	    decoded_options.safe_push (*foption);
++	  else if (foption->value < decoded_options[existing_opt].value)
++	    decoded_options[existing_opt] = *foption;
++	  break;
++
+ 	case OPT_fopenmp:
+ 	case OPT_fopenacc:
+ 	case OPT_fasynchronous_unwind_tables:
+@@ -705,7 +716,8 @@ parse_env_var (const char *str, char ***pvalues, const char *append)
+ /* Append options OPTS from lto or offload_lto sections to ARGV_OBSTACK.  */
+ 
+ static void
+-append_compiler_options (obstack *argv_obstack, vec<cl_decoded_option> opts)
++append_compiler_options (obstack *argv_obstack, vec<cl_decoded_option> opts,
++			 bool controlled_input = false)
+ {
+   /* Append compiler driver arguments as far as they were merged.  */
+   for (unsigned int j = 1; j < opts.length (); ++j)
+@@ -756,6 +768,12 @@ append_compiler_options (obstack *argv_obstack, vec<cl_decoded_option> opts)
+ 	case OPT_Oz:
+ 	  break;
+ 
++	case OPT_ffunction_sections:
++	case OPT_fdata_sections:
++	  if (!controlled_input)
++	    continue;
++	  break;
++
+ 	case OPT_Xassembler:
+ 	  /* When we detected a mismatch in assembler options between
+ 	     the input TU's fall back to previous behavior of ignoring them.  */
+@@ -1121,6 +1139,40 @@ find_crtoffloadtable (int save_temps, bool pie_or_shared, const char *dumppfx)
+   free_array_of_ptrs ((void **) paths, n_paths);
+ }
+ 
++/* A marker only says that lto1 must validate an existing input obligation.
++   It is not permission to select an optimization or an installed component.  */
++struct controlled_lto_probe
++{
++  int fd;
++  off_t file_offset;
++  bool found;
++};
++
++static int
++find_controlled_lto (void *data, const char *name, off_t offset, off_t length)
++{
++  controlled_lto_probe *probe = (controlled_lto_probe *)data;
++  unsigned char header[6];
++  if (!startswith (name, ".gnu.lto_.lto.") || length < (off_t)sizeof header)
++    return 1;
++  if (lseek (probe->fd, probe->file_offset + offset, SEEK_SET)
++      != probe->file_offset + offset)
++    fatal_error (input_location, "cannot seek LTO input header");
++  unsigned have = 0;
++  while (have < sizeof header)
++    {
++      ssize_t n = read (probe->fd, header + have, sizeof header - have);
++      if (n > 0)
++	have += n;
++      else if (n < 0 && errno == EINTR)
++	continue;
++      else
++	fatal_error (input_location, "cannot read LTO input header");
++    }
++  probe->found |= header[5] == 0x4b;
++  return !probe->found;
++}
++
+ /* A subroutine of run_gcc.  Examine the open file FD for lto sections with
+    name prefix PREFIX, at FILE_OFFSET, and store any options we find in OPTS.
+    Return true if we found a matching section, false
+@@ -1130,7 +1182,8 @@ find_crtoffloadtable (int save_temps, bool pie_or_shared, const char *dumppfx)
+ static bool
+ find_and_merge_options (int fd, off_t file_offset, const char *prefix,
+ 			vec<cl_decoded_option> decoded_cl_options, bool first,
+-			vec<cl_decoded_option> *opts, const char *collect_gcc)
++			vec<cl_decoded_option> *opts, const char *collect_gcc,
++			bool *controlled_input = NULL)
+ {
+   off_t offset, length;
+   char *data;
+@@ -1148,6 +1201,16 @@ find_and_merge_options (int fd, off_t file_offset, const char *prefix,
+   if (!sobj)
+     return false;
+ 
++  if (controlled_input)
++    {
++      controlled_lto_probe probe = { fd, file_offset, false };
++      errmsg = simple_object_find_sections (sobj, find_controlled_lto, &probe,
++					    &err);
++      if (errmsg)
++	fatal_error (input_location, "cannot inspect LTO input: %s", errmsg);
++      *controlled_input |= probe.found;
++    }
++
+   char *secname = XALLOCAVEC (char, strlen (prefix) + sizeof (".opts"));
+   strcpy (secname, prefix);
+   strcat (secname, ".opts");
+@@ -1426,6 +1489,7 @@ run_gcc (unsigned argc, char *argv[])
+   struct obstack argv_obstack;
+   int new_head_argc;
+   bool have_lto = false;
++  bool have_controlled_lto = false;
+   bool have_offload = false;
+   unsigned lto_argc = 0, ltoobj_argc = 0;
+   char **lto_argv, **ltoobj_argv;
+@@ -1520,7 +1584,7 @@ run_gcc (unsigned argc, char *argv[])
+       if (find_and_merge_options (fd, file_offset, LTO_SECTION_NAME_PREFIX,
+ 				  decoded_options, fdecoded_options_first,
+ 				  &fdecoded_options,
+-				  collect_gcc))
++				  collect_gcc, &have_controlled_lto))
+ 	{
+ 	  have_lto = true;
+ 	  ltoobj_argv[ltoobj_argc++] = argv[i];
+@@ -1529,13 +1593,21 @@ run_gcc (unsigned argc, char *argv[])
+       close (fd);
+     }
+ 
++  const char *source_role_mismatch = getenv (OE_LTO_SOURCE_ROLE_MISMATCH_ENV);
++  if (have_controlled_lto && source_role_mismatch
++      && !strcmp (source_role_mismatch, "1"))
++    fatal_error (input_location,
++		 "incompatible compiler frontend for controlled LTO input; "
++		 "recompile from source");
++
+   /* Initalize the common arguments for the driver.  */
+   obstack_init (&argv_obstack);
+   obstack_ptr_grow (&argv_obstack, collect_gcc);
+   obstack_ptr_grow (&argv_obstack, "-xlto");
+   obstack_ptr_grow (&argv_obstack, "-c");
+ 
+-  append_compiler_options (&argv_obstack, fdecoded_options);
++  append_compiler_options (&argv_obstack, fdecoded_options,
++			   have_controlled_lto);
+   append_linker_options (&argv_obstack, decoded_options);
+ 
+   /* Scan linker driver arguments for things that are of relevance to us.  */
+@@ -1731,8 +1803,18 @@ run_gcc (unsigned argc, char *argv[])
+       obstack_ptr_grow (&argv_obstack, "-dumpdir");
+       obstack_ptr_grow (&argv_obstack, "");
+     }
++  /* Preserve a controlled input's final output kind in WPA/LTRANS.
++     Ordinary native LTO retains its original argument scope.  The
++     input-specific suffix is replaced for each LTRANS job;
++     leaving this option there loses the final output kind in the consumer.
++     Explicit driver options were already appended by append_linker_options.  */
++  for (i = 0, j = 0; i < lto_argc; ++i)
++    if (have_controlled_lto && !strncmp (lto_argv[i], "-flinker-output=", 16))
++      obstack_ptr_grow (&argv_obstack, lto_argv[i]);
++    else
++      lto_argv[j++] = lto_argv[i];
++  lto_argc = j;
+   obstack_ptr_grow (&argv_obstack, "-dumpbase");
+-
+   /* Remember at which point we can scrub args to re-use the commons.  */
+   new_head_argc = obstack_object_size (&argv_obstack) / sizeof (void *);
+ 
+diff --git a/gcc/lto/lto-common.cc b/gcc/lto/lto-common.cc
+index 2ce94cc32..cfa880140 100644
+--- a/gcc/lto/lto-common.cc
++++ b/gcc/lto/lto-common.cc
+@@ -59,6 +59,9 @@ along with GCC; see the file COPYING3.  If not see
+ #include "lto-common.h"
+ #include "tree-pretty-print.h"
+ #include "print-tree.h"
++#include "oe-compiler-extension.h"
++#include "oe-extension-layout.h"
++#include "kad-install.h"
+ 
+ /* True when no new types are going to be streamd from the global stream.  */
+ 
+@@ -2236,6 +2239,34 @@ create_subid_section_table (struct lto_section_slot *ls, splay_tree file_ids,
+   return 1;
+ }
+ 
++/* Even after uninstall, a function witness cannot be consumed after its
++   enclosing native header was stripped of its controlled TU metadata.  */
++static void
++kad_validate_decl_origin (tree decl, const void *tu, const char *file)
++{
++  if (oe_frontend_extension)
++    oe_frontend_extension->check_decl (decl, tu, file);
++  else if (decl && TREE_CODE (decl) == FUNCTION_DECL
++	   && (lookup_attribute ("*kad14 origin v1", DECL_ATTRIBUTES (decl))
++	       || lookup_attribute ("*kad14 main v1", DECL_ATTRIBUTES (decl))
++	       || lookup_attribute ("*kad14 guard v1", DECL_ATTRIBUTES (decl))))
++    fatal_error (input_location, "missing controlled LTO metadata in %qs", file);
++}
++
++static void
++kad_validate_decl_state (lto_in_decl_state *state, const void *tu,
++			 const char *file)
++{
++  kad_validate_decl_origin (state->fn_decl, tu, file);
++  for (unsigned j = 0; j < LTO_N_DECL_STREAMS; ++j)
++    {
++      tree decl;
++      unsigned i;
++      FOR_EACH_VEC_SAFE_ELT (state->streams[j], i, decl)
++      kad_validate_decl_origin (decl, tu, file);
++    }
++}
++
+ /* Read declarations and other initializations for a FILE_DATA.  */
+ 
+ static void
+@@ -2244,6 +2275,8 @@ lto_file_finalize (struct lto_file_decl_data *file_data, lto_file *file,
+ {
+   const char *data;
+   size_t len;
++  static bool saw_ordinary;
++  void *controlled = NULL;
+   vec<ld_plugin_symbol_resolution_t>
+ 	resolutions = vNULL;
+   int i;
+@@ -2269,10 +2302,54 @@ lto_file_finalize (struct lto_file_decl_data *file_data, lto_file *file,
+       return;
+     }
+ 
++  if (len < sizeof (lto_section))
++    fatal_error (input_location, "truncated LTO metadata in %qs",
++		 file_data->file_name);
+   memcpy (&file_data->lto_section_header, data, sizeof (lto_section));
+-  lto_check_version (file_data->lto_section_header.major_version,
+-		     file_data->lto_section_header.minor_version,
++
++  /* This is the actual object/submodule selected by the native linker
++     plugin, including extracted archive members.  Validate before reading
++     declarations or entering WPA optimizations.  */
++  if (file_data->lto_section_header._padding == KAD_TU_MARKER)
++    {
++      const uint32_t consumer_layout[] = OE_EXTENSION_WORDS;
++      const size_t payload_offset
++	= sizeof (lto_section) + sizeof (consumer_layout);
++      if (file_data->lto_section_header.major_version != LTO_major_version
++	  || (file_data->lto_section_header.minor_version
++	      != KAD_TU_MINOR_BASE - LTO_minor_version))
++	fatal_error (
++	    input_location,
++	    "incompatible controlled LTO format in %qs; recompile from source",
++	    file_data->file_name);
++      if (len <= payload_offset || len > payload_offset + KAD_TU_MAX
++	  || memcmp (data + sizeof (lto_section), consumer_layout,
++		     sizeof (consumer_layout)))
++	fatal_error (input_location,
++		     "incompatible or damaged controlled LTO input %qs; "
++		     "recompile from source", file_data->file_name);
++      oe_load_frontend (true);
++      if (oe_frontend_extension && saw_ordinary)
++	oe_frontend_extension->finish_tu (NULL);
++      if (!oe_frontend_extension || !kad_install_customer ()
++	  || !(controlled = oe_frontend_extension->read_tu (
++		 (const unsigned char *) data + payload_offset,
++		 len - payload_offset, file_data->file_name)))
++	fatal_error (input_location,
++		     "incompatible or damaged controlled LTO input %qs; "
++		     "recompile from source", file_data->file_name);
++    }
++  else
++    {
++      lto_check_version (file_data->lto_section_header.major_version,
++			 file_data->lto_section_header.minor_version,
++			 file_data->file_name);
++      if (file_data->lto_section_header._padding || len != sizeof (lto_section))
++	fatal_error (input_location,
++		     "invalid LTO metadata in %qs; recompile from source",
+ 		     file_data->file_name);
++    }
++  lto_free_raw_section_data (file_data, LTO_section_lto, NULL, data, len);
+ 
+ #ifdef ACCEL_COMPILER
+   lto_input_mode_table (file_data);
+@@ -2290,7 +2367,19 @@ lto_file_finalize (struct lto_file_decl_data *file_data, lto_file *file,
+     }
+   /* Frees resolutions.  */
+   lto_read_decls (file_data, data, resolutions);
++  kad_validate_decl_state (file_data->global_decl_state, controlled,
++			   file_data->file_name);
++  for (hash_table<decl_state_hasher>::iterator it
++       = file_data->function_decl_states->begin ();
++       it != file_data->function_decl_states->end (); ++it)
++    kad_validate_decl_state (*it, controlled, file_data->file_name);
+   lto_free_section_data (file_data, LTO_section_decls, NULL, data, len);
++  /* Only a fully checked ordinary input may veto a new KAD default.  This
++     is the same actual object/member path, not an additional archive scan.  */
++  if (!controlled && !seen_error ())
++    saw_ordinary = true;
++  if (oe_frontend_extension)
++    oe_frontend_extension->finish_tu (controlled);
+ }
+ 
+ /* Finalize FILE_DATA in FILE and increase COUNT.  */
+diff --git a/gcc/lto/lto.cc b/gcc/lto/lto.cc
+index 91aa2fbdd..2b275a16c 100644
+--- a/gcc/lto/lto.cc
++++ b/gcc/lto/lto.cc
+@@ -58,6 +58,7 @@ along with GCC; see the file COPYING3.  If not see
+ #include "builtins.h"
+ #include "lto-common.h"
+ #include "opts-jobserver.h"
++#include "oe-compiler-extension.h"
+ 
+ /* Number of parallel tasks to run.  */
+ static int lto_parallelism;
+@@ -659,6 +660,8 @@ lto_main (void)
+ 
+   if (!seen_error ())
+     {
++      if (oe_frontend_extension)
++	oe_frontend_extension->apply_lto_defaults ();
+       offload_handle_link_vars ();
+ 
+       /* If WPA is enabled analyze the whole call graph and create an
+diff --git a/gcc/oe-compiler-extension.h b/gcc/oe-compiler-extension.h
+new file mode 100644
+index 000000000..e3394ffbe
+--- /dev/null
++++ b/gcc/oe-compiler-extension.h
+@@ -0,0 +1,75 @@
++/* GCC-matched optional compiler extension interface.
++   SPDX-License-Identifier: GPL-3.0-or-later  */
++#ifndef GCC_OE_COMPILER_EXTENSION_H
++#define GCC_OE_COMPILER_EXTENSION_H
++#define OE_EXTENSION_SECTION ".oe.compiler.extension"
++#define OE_EXTENSION_WORDS { 1, BUILDING_GCC_MAJOR, BUILDING_GCC_MINOR, \
++  BUILDING_GCC_PATCHLEVEL, OE_EXTENSION_CRC, OE_EXTENSION_BYTES }
++class opt_pass;
++struct cl_decoded_option;
++struct cl_option_handlers;
++struct oe_extension_layout
++{
++  unsigned size, major, minor, patch, options, option_bytes, decoded_bytes;
++  unsigned layout_crc, layout_bytes;
++};
++#define OE_EXTENSION_LAYOUT(T) { sizeof (T), BUILDING_GCC_MAJOR, \
++  BUILDING_GCC_MINOR, BUILDING_GCC_PATCHLEVEL, N_OPTS, \
++  sizeof (gcc_options), sizeof (cl_decoded_option), OE_EXTENSION_CRC, \
++  OE_EXTENSION_BYTES }
++
++/* Effective native output classes supplied to the driver role.  */
++enum oe_driver_output
++{
++  OE_DRIVER_EXEC, OE_DRIVER_OBJECT, OE_DRIVER_SHARED, OE_DRIVER_RELOC,
++  OE_DRIVER_ASSEMBLY, OE_DRIVER_PREPROCESS
++};
++struct oe_driver_facts
++{
++  cl_decoded_option *options;
++  unsigned count, languages, output;
++  bool has_lto_plugin, has_bolt_plugin, user_specs, lto_frontend;
++  const char *march, *mcpu;
++  cl_option_handlers *handlers;
++  bool (*compatible_frontend) (const char *);
++  char *(*find_program) (const char *);
++};
++struct oe_driver_plan
++{
++  char lto[32];
++  int partition, context; /* -1 means no default or context.  */
++};
++typedef bool (*oe_driver_entry) (const oe_extension_layout *,
++				 const oe_driver_facts *, oe_driver_plan *);
++
++struct oe_option_executor
++{
++  bool (*set_default) (unsigned, int, const char *);
++  bool (*set_lto_partition) (int);
++};
++struct oe_frontend_hooks
++{
++  void (*initialize) ();
++  void (*function_options) (bool);
++  int (*enter_pass) (const opt_pass *);
++  void (*leave_pass) (int);
++  bool (*sections) ();
++  void (*finish_file) (FILE *);
++  unsigned (*write_tu) (unsigned char *, unsigned);
++  void *(*read_tu) (const unsigned char *, unsigned, const char *);
++  void (*check_decl) (tree, const void *, const char *);
++  void (*finish_tu) (void *);
++  void (*apply_lto_defaults) ();
++};
++typedef const oe_frontend_hooks *(*oe_frontend_entry) (
++    const oe_extension_layout *, const oe_option_executor *);
++extern bool oe_set_lto_partition (int);
++extern bool oe_set_native_default (unsigned, int, const char * = NULL);
++extern const oe_frontend_hooks *oe_frontend_extension;
++extern void oe_load_frontend (bool);
++const unsigned KAD_TU_MARKER = 0x4b;
++/* Separate the checked variant from both native bytecode and old controlled
++   objects without a producer layout.  The native minor is still encoded.  */
++const int KAD_TU_MINOR_BASE = -0x4000;
++const unsigned KAD_TU_MAX = 816;
++#endif
+diff --git a/gcc/oe-driver-extension.cc b/gcc/oe-driver-extension.cc
+new file mode 100644
+index 000000000..307e87b9b
+--- /dev/null
++++ b/gcc/oe-driver-extension.cc
+@@ -0,0 +1,501 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++   Thin process transport for the optional native driver/Core bridge.  */
++#include "config.h"
++#define INCLUDE_STRING
++#include "system.h"
++#include "coretypes.h"
++#include "tm.h"
++#include "opts.h"
++#include "opts-jobserver.h"
++#include "oe-native-architecture.h"
++#include "oe-compiler-extension.h"
++#include "oe-extension-layout.h"
++#include "diagnostic-core.h"
++#include "oe-driver-extension.h"
++#include "kad-install.h"
++#include "kad-compatibility.h"
++#include "simple-object.h"
++
++/* This descriptor belongs to the current native driver executable.  It is
++   an ABI statement, never a factory image digest or customer registration.  */
++#ifndef KAD_EMBEDDED_DRIVER
++extern "C" __attribute__ ((visibility ("default")))
++const Kad14CompilerAttachV1 kad_oe_compiler_abi_descriptor_v1
++    = kad_native_compiler_abi (KAD14_COMPILER_DRIVER);
++extern "C" __attribute__ ((visibility ("default")))
++const Kad14CompilerAttachV1 *
++kad_oe_compiler_abi_v1 ()
++{
++  return &kad_oe_compiler_abi_descriptor_v1;
++}
++static const Kad14CompilerAttachV1 *const driver_abi
++  = &kad_oe_compiler_abi_descriptor_v1;
++#else
++static const Kad14CompilerAttachV1 *const driver_abi = NULL;
++#endif
++
++bool
++kad_driver_frontend_compatible (const char *path)
++{
++#if defined (__linux__)
++  if (!path)
++    return false;
++  int fd = open (path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
++  if (fd < 0)
++    return false;
++  struct stat st;
++  const char *message;
++  int err;
++  simple_object_read *object
++      = fstat (fd, &st) == 0 && S_ISREG (st.st_mode)
++	    ? simple_object_start_read (fd, 0, NULL, &message, &err)
++	    : NULL;
++  const uint32_t expected[] = OE_EXTENSION_WORDS;
++  uint32_t actual[ARRAY_SIZE (expected)];
++  off_t offset, length;
++  bool compatible
++      = object
++	&& simple_object_find_section (object, OE_EXTENSION_SECTION,
++				       &offset, &length, &message, &err)
++	&& offset >= 0 && length == static_cast<off_t> (sizeof actual)
++	&& pread (fd, actual, sizeof actual, offset)
++	   == static_cast<ssize_t> (sizeof actual)
++	&& !memcmp (actual, expected, sizeof actual);
++  if (object)
++    simple_object_release_read (object);
++  close (fd);
++  return compatible;
++#else
++  (void)path;
++  return false;
++#endif
++}
++
++namespace
++{
++int context_fd = -1;
++int borrowed_context_fd = -1;
++}
++
++bool
++kad_driver_valid_context_fd (int fd)
++{
++#if defined (HAVE_KAD_SEALED_CONTEXT)
++  struct stat st;
++  int flags = fcntl (fd, F_GETFL);
++  int seals = fcntl (fd, F_GET_SEALS);
++  const int required = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
++  if (fd >= 3 && flags >= 0 && (flags & O_ACCMODE) == O_RDONLY && seals >= 0
++      && (seals & required) == required && fstat (fd, &st) == 0
++      && S_ISREG (st.st_mode) && st.st_size > 0 && st.st_size <= 4096)
++    return true;
++#else
++  (void)fd;
++#endif
++  error_at (UNKNOWN_LOCATION, "invalid inherited compiler invocation context");
++  return false;
++}
++
++bool
++kad_driver_check_context (int fd)
++{
++  borrowed_context_fd = fd;
++  if (!kad_driver_valid_context_fd (fd))
++    return false;
++#if defined (__linux__) && defined (ENABLE_PLUGIN)
++  if (!kad_install_active ())
++    {
++      error_at (UNKNOWN_LOCATION,
++		"inherited invocation context requires its driver component");
++      return false;
++    }
++  typedef int32_t (*context_check_fn) (int32_t);
++  context_check_fn check = kad_function_pointer<context_check_fn> (
++      kad_install_symbol ("kad_oe_context_check_v5"));
++  if (!check)
++    {
++      error_at (UNKNOWN_LOCATION,
++		"incompatible inherited invocation context ABI");
++      return false;
++    }
++  int status = check (fd);
++  if (status)
++    {
++      error_at (UNKNOWN_LOCATION,
++		"inherited compiler invocation context rejected (%d)", status);
++      return false;
++    }
++  return true;
++#else
++  error_at (UNKNOWN_LOCATION,
++	    "inherited compiler invocation context is unsupported");
++  return false;
++#endif
++}
++
++void
++kad_driver_release_context ()
++{
++  if (context_fd >= 0)
++    close (context_fd);
++  context_fd = -1;
++}
++
++int
++kad_driver_make_context (const void *bytes, unsigned length)
++{
++  if (!bytes || !length || length > 4096 || context_fd >= 0)
++    {
++      error_at (UNKNOWN_LOCATION, "invalid compiler invocation context");
++      return -1;
++    }
++#if defined (HAVE_KAD_SEALED_CONTEXT)
++  int writer = syscall (SYS_memfd_create, "", MFD_CLOEXEC | MFD_ALLOW_SEALING);
++  if (writer < 0)
++    {
++      error_at (UNKNOWN_LOCATION,
++		"cannot create compiler invocation context: %s",
++		xstrerror (errno));
++      return -1;
++    }
++  const unsigned char *p = (const unsigned char *)bytes;
++  unsigned written = 0;
++  while (written != length)
++    {
++      ssize_t n = write (writer, p + written, length - written);
++      if (n > 0)
++	written += n;
++      else if (n < 0 && errno == EINTR)
++	continue;
++      else
++	{
++	  int saved_errno = errno;
++	  close (writer);
++	  error_at (UNKNOWN_LOCATION,
++		    "cannot write compiler invocation context: %s",
++		    xstrerror (saved_errno));
++	  return -1;
++	}
++    }
++  if (fcntl (writer, F_ADD_SEALS,
++	     F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)
++      < 0)
++    {
++      int saved_errno = errno;
++      close (writer);
++      error_at (UNKNOWN_LOCATION, "cannot seal compiler invocation context: %s",
++		xstrerror (saved_errno));
++      return -1;
++    }
++  char name[64];
++  snprintf (name, sizeof name, "/proc/self/fd/%d", writer);
++  int reader = open (name, O_RDONLY | O_CLOEXEC);
++  int saved_errno = errno;
++  close (writer);
++  if (reader < 0)
++    {
++      error_at (UNKNOWN_LOCATION,
++		"cannot reopen compiler invocation context: %s",
++		xstrerror (saved_errno));
++      return -1;
++    }
++  /* Never occupy stdin/stdout/stderr: child launchers may redirect them.
++     Keep CLOEXEC until launching a child that consumes the context.  */
++  int inherited = fcntl (reader, F_DUPFD_CLOEXEC, 3);
++  saved_errno = errno;
++  close (reader);
++  if (inherited < 0)
++    {
++      error_at (UNKNOWN_LOCATION,
++		"cannot inherit compiler invocation context: %s",
++		xstrerror (saved_errno));
++      return -1;
++    }
++  reader = inherited;
++  context_fd = reader;
++  return reader;
++#else
++  error_at (UNKNOWN_LOCATION, "compiler invocation context is unsupported");
++  return -1;
++#endif
++}
++
++void
++kad_driver_set_inheritance (bool inherit)
++{
++#if defined (HAVE_KAD_SEALED_CONTEXT)
++  const int descriptors[] = { context_fd, borrowed_context_fd };
++  for (int fd : descriptors)
++    if (fd >= 3 && fcntl (fd, F_SETFD, inherit ? 0 : FD_CLOEXEC) < 0)
++      fatal_error (UNKNOWN_LOCATION,
++		   "cannot set compiler context inheritance: %m");
++#else
++  (void)inherit;
++#endif
++}
++
++static const char *oe_requested_march;
++static const char *oe_requested_mcpu;
++
++/* Joined arguments in the live switch table were already canonicalized by
++   the native decoder.  PART1 omits the leading dash.  */
++static const char *
++oe_switch_argument (const char *part1, size_t option)
++{
++  const char *spelling = cl_options[option].opt_text + 1;
++  return startswith (part1, spelling) ? part1 + strlen (spelling) : NULL;
++}
++
++/* Preserve native request facts after configure defaults, before self specs
++   replace native with host-specific options (including march -> mcpu).
++   Keep the last live value of each canonical switch independently.  */
++void
++oe_capture_target_request (const switchstr *switches, int n_switches)
++{
++  oe_requested_march = oe_requested_mcpu = NULL;
++#if defined (AARCH64_ABI_DEFAULT)
++  if (!oe_native_discovery_supported ())
++    return;
++  for (int i = 0; i < n_switches; ++i)
++    if (!(switches[i].live_cond & (SWITCH_IGNORE | SWITCH_IGNORE_PERMANENTLY)))
++      {
++	const char *part1 = switches[i].part1;
++	if (const char *arch = oe_switch_argument (part1, OPT_march_))
++	  oe_requested_march = arch;
++	else if (const char *cpu = oe_switch_argument (part1, OPT_mcpu_))
++	  oe_requested_mcpu = cpu;
++      }
++#endif
++}
++
++const char *
++oe_partition_argument (int value)
++{
++  switch (value)
++    {
++    case LTO_PARTITION_NONE: return "none";
++    case LTO_PARTITION_ONE: return "one";
++    case LTO_PARTITION_BALANCED: return "balanced";
++    case LTO_PARTITION_1TO1: return "1to1";
++    case LTO_PARTITION_MAX: return "max";
++    default: return NULL;
++    }
++}
++
++static bool
++valid_plan (const oe_driver_plan &plan, const oe_driver_facts &facts)
++{
++  if (!memchr (plan.lto, 0, sizeof plan.lto)
++      || (plan.context != -1 && (plan.context != context_fd
++				|| !kad_driver_valid_context_fd (plan.context)))
++      || (plan.partition != -1 && !oe_partition_argument (plan.partition)))
++    return false;
++  if (!plan.lto[0] && plan.partition == -1)
++    return true;
++  if (plan.context < 3 || !facts.has_lto_plugin
++      || (facts.output != OE_DRIVER_EXEC && facts.output != OE_DRIVER_OBJECT))
++    return false;
++  if (plan.lto[0] && strcmp (plan.lto, "auto") && strcmp (plan.lto, "jobserver"))
++    {
++      char *end;
++      long jobs = strtol (plan.lto, &end, 10);
++      if (plan.lto[0] < '1' || plan.lto[0] > '9' || *end || jobs <= 0 || jobs > INT_MAX)
++	return false;
++    }
++  bool explicit_lto = false;
++  for (unsigned i = 1; i < facts.count; ++i)
++    {
++      const auto &o = facts.options[i];
++      switch (o.opt_index)
++	{
++	case OPT_flto:
++	case OPT_flto_:
++	  explicit_lto = o.opt_index == OPT_flto_ || o.value;
++	  if (!explicit_lto || plan.lto[0])
++	    return false;
++	  break;
++	case OPT_flto_partition_:
++	  if (plan.partition >= 0)
++	    return false;
++	  break;
++	case OPT_fuse_linker_plugin:
++	  if (!o.value)
++	    return false;
++	  break;
++	default: break;
++	}
++    }
++  return plan.lto[0] || explicit_lto;
++}
++
++bool
++oe_prepare_invocation (const oe_driver_view &view, int *install_fd,
++			oe_driver_plan *plan)
++{
++  const switchstr *switches = view.switches;
++  int n_switches = view.switch_count;
++
++  /* Find the internal controls before collecting optional policy facts.
++     Specs may have removed a switch since the native decoder set its global
++     field.  Use the live canonical switches to preserve that choice.  */
++  const bool can_discover = oe_native_discovery_supported () && driver_abi;
++  bool automatic_off = false;
++  int inherited = -1, installed_reference = -1;
++  const char *generation = NULL;
++  for (int i = 0; i < n_switches; ++i)
++    {
++      if (switches[i].live_cond & SWITCH_IGNORE)
++	continue;
++      const char *part1 = switches[i].part1;
++      if (const char *fd = oe_switch_argument (part1, OPT_fkad_context_fd_))
++	inherited = *fd ? integral_argument (fd) : 0;
++      else if (const char *fd = oe_switch_argument (part1, OPT_fkad_install_fd_))
++	installed_reference = *fd ? integral_argument (fd) : 0;
++      else if (const char *value
++		 = oe_switch_argument (part1, OPT_fkad_generation_))
++	generation = value;
++      else if (const char *mode = oe_switch_argument (part1, OPT_fkad_))
++	automatic_off = !strcmp (mode, "off");
++    }
++  if (!kad_install_valid_generation (generation))
++    {
++      error_at (UNKNOWN_LOCATION, "invalid installed component generation");
++      return false;
++    }
++  /* Provenance from controlled inputs is checked separately by the consumer.  */
++  if (!can_discover && inherited < 0 && installed_reference < 0 && !generation)
++    return false;
++
++  /* Snapshot the native jobserver before optional descriptors can occupy a
++     closed pipe number.  Do not modify it before passing an installed lease.  */
++  jobserver_info component_jobserver;
++  const bool pin_only = automatic_off && inherited < 0;
++  if (kad_install_open (driver_abi, generation,
++			installed_reference, inherited >= 0, pin_only) <= 0)
++    return false;
++
++  /* A pure link may discover LTO in an archive without an explicit -flto.
++     Never hand its selected lto1 private descriptors on a mismatched SDK.  */
++  bool only_link_inputs = view.input_count > 0;
++  for (int i = 0; only_link_inputs && i < view.input_count; ++i)
++    only_link_inputs = !view.input_language (i);
++  if (only_link_inputs && view.lto_plugin ())
++    {
++      char *path = view.find_program ("lto1");
++      bool compatible = kad_driver_frontend_compatible (path);
++      free (path);
++      if (!compatible)
++	{
++	  if (inherited >= 0 || installed_reference >= 0 || generation)
++	    error ("incompatible LTO frontend for inherited compiler context");
++	  kad_install_decline ();
++	  return false;
++	}
++    }
++
++  const auto pass_install_reference = [&] ()
++    {
++      if (!component_jobserver.is_active
++	  && !component_jobserver.skipped_makeflags.empty ())
++	view.set_environment (xstrdup (component_jobserver.skipped_makeflags.c_str ()));
++      *install_fd = kad_install_transport_fd ();
++      return *install_fd >= 3 || (!plan->lto[0] && plan->partition == -1
++				 && plan->context < 0 && inherited < 0);
++    };
++  if (inherited >= 0 || automatic_off)
++    {
++      /* A derived gcc inherits the same context.  A bad descriptor cannot
++	 request a replacement.  */
++      return (inherited < 0 || kad_driver_check_context (inherited))
++	     && pass_install_reference ();
++    }
++
++  auto entry = kad_function_pointer<oe_driver_entry> (
++      kad_install_extension (1, generation || installed_reference >= 0));
++  if (!entry)
++    return false;
++
++  /* Reapply native pruning across the surviving switches introduced by
++     different specs.  Collect facts only once a component can consume them.  */
++  auto_vec<const char *> args;
++  args.safe_push ("gcc");
++  for (int i = 0; i < n_switches; ++i)
++    if (!(switches[i].live_cond & SWITCH_IGNORE))
++      {
++	args.safe_push (concat ("-", switches[i].part1, NULL));
++	if (switches[i].args)
++	  for (const char **p = switches[i].args; *p; ++p)
++	    args.safe_push (*p);
++      }
++  struct cl_decoded_option *options;
++  unsigned count;
++  const unsigned fact_mask = CL_DRIVER | CL_COMMON | CL_TARGET;
++  decode_cmdline_options_to_array (args.length (), args.address (), fact_mask,
++				   &options, &count);
++  oe_driver_facts facts = {};
++  facts.options = options;
++  facts.count = count;
++  for (int i = 0; i < view.input_count; ++i)
++    if (const char *lang = view.input_language (i))
++      {
++	if (!strcmp (lang, "@c") || !strcmp (lang, "@cpp-output"))
++	  facts.languages |= 1;
++	else if (!strcmp (lang, "@c++") || !strcmp (lang, "@c++-cpp-output"))
++	  facts.languages |= 2;
++	else if (!strcmp (lang, "@f77") || !strcmp (lang, "@f77-cpp-input")
++		 || !strcmp (lang, "@f95") || !strcmp (lang, "@f95-cpp-input"))
++	  facts.languages |= 8;
++	else
++	  {
++	    facts.languages |= 4;
++	    facts.lto_frontend |= !strcmp (lang, "@lto");
++	  }
++      }
++  if (view.matches ("c", "c" + 1, 0))
++    facts.output = OE_DRIVER_OBJECT;
++  if (view.matches ("shared", "shared" + 6, 0))
++    facts.output = OE_DRIVER_SHARED;
++  if (view.matches ("r", "r" + 1, 0))
++    facts.output = OE_DRIVER_RELOC;
++  /* -Wl, and -Xlinker have already been split into native linker inputs;
++     they are not retained in switches.  Preserve the non-executable boundary
++     for explicit forwarded output modes too, without changing linker argv.  */
++  for (int i = 0; i < view.input_count; ++i)
++    if (const char *arg = view.link_argument (i))
++      {
++	if (!strcmp (arg, "-shared") || !strcmp (arg, "--shared"))
++	  facts.output = OE_DRIVER_SHARED;
++	else if (!strcmp (arg, "-r") || !strcmp (arg, "--relocatable"))
++	  facts.output = OE_DRIVER_RELOC;
++      }
++  if (view.matches ("S", "S" + 1, 0))
++    facts.output = OE_DRIVER_ASSEMBLY;
++  if (view.preprocess || view.matches ("M", "M" + 1, 0)
++      || view.matches ("MM", "MM" + 2, 0))
++    facts.output = OE_DRIVER_PREPROCESS;
++
++  facts.has_lto_plugin = view.lto_plugin ();
++  facts.has_bolt_plugin = false;
++  facts.user_specs = view.user_specs;
++  facts.march = oe_requested_march;
++  facts.mcpu = oe_requested_mcpu;
++  facts.compatible_frontend = kad_driver_frontend_compatible;
++  facts.find_program = view.find_program;
++  facts.handlers = view.handlers;
++  const oe_extension_layout layout = OE_EXTENSION_LAYOUT (oe_driver_facts);
++  bool attached = entry (&layout, &facts, plan);
++  bool valid = !attached || valid_plan (*plan, facts);
++  free (options);
++  if (!attached || seen_error ())
++    {
++      if ((generation || installed_reference >= 0) && !seen_error ())
++	error ("installed compiler extension is incompatible with the invocation");
++      return false;
++    }
++  if (!valid)
++    {
++      error ("invalid installed driver extension response");
++      return false;
++    }
++  return pass_install_reference ();
++}
+diff --git a/gcc/oe-driver-extension.h b/gcc/oe-driver-extension.h
+new file mode 100644
+index 000000000..04099bba1
+--- /dev/null
++++ b/gcc/oe-driver-extension.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later  */
++#ifndef GCC_OE_DRIVER_EXTENSION_H
++#define GCC_OE_DRIVER_EXTENSION_H
++extern bool kad_driver_frontend_compatible (const char *);
++extern bool kad_driver_check_context (int);
++extern int kad_driver_make_context (const void *, unsigned);
++extern void kad_driver_release_context ();
++extern void kad_driver_set_inheritance (bool);
++/* Borrow the driver's final, live option/input view.  These private GCC
++   callbacks are consumed by the host bridge, never by the installer.  */
++struct switchstr;
++struct cl_option_handlers;
++struct oe_driver_plan;
++struct oe_driver_view
++{
++  const switchstr *switches;
++  int switch_count, input_count;
++  bool preprocess, user_specs;
++  cl_option_handlers *handlers;
++  bool (*matches) (const char *, const char *, int);
++  char *(*find_program) (const char *);
++  void (*set_environment) (const char *);
++  const char *(*input_language) (int);
++  const char *(*link_argument) (int);
++  bool (*lto_plugin) ();
++};
++extern void oe_capture_target_request (const switchstr *, int);
++extern const char *oe_partition_argument (int);
++extern bool oe_prepare_invocation (const oe_driver_view &, int *,
++				    oe_driver_plan *);
++#endif
+diff --git a/gcc/oe-frontend-extension.cc b/gcc/oe-frontend-extension.cc
+new file mode 100644
+index 000000000..6d5198a5c
+--- /dev/null
++++ b/gcc/oe-frontend-extension.cc
+@@ -0,0 +1,73 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later  */
++#include "config.h"
++#include "system.h"
++#include "coretypes.h"
++#include "tm.h"
++#include "flags.h"
++#include "opts.h"
++#include "diagnostic-core.h"
++#include "kad-compatibility.h"
++#include "kad-install.h"
++#include "oe-compiler-extension.h"
++#include "oe-extension-layout.h"
++#if defined (__linux__)
++__attribute__ ((used, section (OE_EXTENSION_SECTION)))
++static const uint32_t kad_frontend_file_abi[] = OE_EXTENSION_WORDS;
++#endif
++
++/* Exported by cc1/cc1plus/f951/lto1 themselves, so Core can verify the actual
++   mapped executable and the frontend/LTO phase without a compiler hash.  */
++extern "C"
++{
++  __attribute__ ((visibility (
++      "default"))) Kad14CompilerAttachV1 kad_oe_compiler_abi_descriptor_v1
++      = kad_native_compiler_abi (KAD14_COMPILER_FRONTEND);
++}
++extern "C" __attribute__ ((visibility ("default")))
++const Kad14CompilerAttachV1 *
++kad_oe_compiler_abi_v1 ()
++{
++  kad_oe_compiler_abi_descriptor_v1.phase = in_lto_p || flag_ltrans || flag_wpa
++						? KAD14_COMPILER_LTO
++						: KAD14_COMPILER_FRONTEND;
++  return &kad_oe_compiler_abi_descriptor_v1;
++}
++
++
++const oe_frontend_hooks *oe_frontend_extension;
++
++void
++oe_load_frontend (bool required)
++{
++  if (oe_frontend_extension)
++    return;
++  bool inherited = flag_kad_install_fd >= 0 || flag_kad_context_fd >= 0
++		   || flag_kad_generation;
++  if (!required && (!inherited || (flag_kad_mode && flag_kad_context_fd < 0)))
++    return;
++  if (kad_install_open (kad_oe_compiler_abi_v1 (), flag_kad_generation,
++			flag_kad_install_fd, flag_kad_context_fd >= 0,
++			false, required) <= 0)
++    {
++      if ((required || inherited) && !seen_error ())
++	error ("controlled compiler input requires an installed component");
++      return;
++    }
++  auto entry = kad_function_pointer<oe_frontend_entry> (
++      kad_install_extension (2, required || inherited));
++  if (!entry)
++    return;
++  const oe_extension_layout layout = OE_EXTENSION_LAYOUT (oe_frontend_hooks);
++  static const oe_option_executor executor
++    = { oe_set_native_default, oe_set_lto_partition };
++  const oe_frontend_hooks *h = entry (&layout, &executor);
++  if (!h || !h->initialize || !h->function_options || !h->enter_pass
++      || !h->leave_pass || !h->sections || !h->finish_file || !h->write_tu
++      || !h->read_tu || !h->check_decl || !h->finish_tu || !h->apply_lto_defaults)
++    {
++      error ("incompatible installed frontend extension");
++      return;
++    }
++  oe_frontend_extension = h;
++  h->initialize ();
++}
+diff --git a/gcc/oe-native-architecture.h b/gcc/oe-native-architecture.h
+new file mode 100644
+index 000000000..8ed8c9ba7
+--- /dev/null
++++ b/gcc/oe-native-architecture.h
+@@ -0,0 +1,17 @@
++/* Optional discovery is native AArch64 only; controlled inputs remain checked.
++   SPDX-License-Identifier: GPL-3.0-or-later  */
++#ifndef GCC_OE_NATIVE_ARCHITECTURE_H
++#define GCC_OE_NATIVE_ARCHITECTURE_H
++#include "oe-sealed-context.h"
++static inline bool
++oe_native_discovery_supported ()
++{
++#if defined (__aarch64__) && defined (AARCH64_ABI_DEFAULT) \
++    && !defined (CROSS_DIRECTORY_STRUCTURE) && defined (HAVE_KAD_SEALED_CONTEXT)
++  return sizeof (void *) == 8 && POINTER_SIZE == 64 && LONG_TYPE_SIZE == 64
++	 && !BYTES_BIG_ENDIAN;
++#else
++  return false;
++#endif
++}
++#endif
+diff --git a/gcc/oe-option-access.cc b/gcc/oe-option-access.cc
+new file mode 100644
+index 000000000..7cc1c86e7
+--- /dev/null
++++ b/gcc/oe-option-access.cc
+@@ -0,0 +1,207 @@
++/* Native writes cross a checked host interface even for a GCC-matched DSO.
++   SPDX-License-Identifier: GPL-3.0-or-later  */
++#include "config.h"
++#include "system.h"
++#include "coretypes.h"
++#include "tm.h"
++#include "flags.h"
++#include "opts.h"
++#include "toplev.h"
++#include "diagnostic-core.h"
++#include "oe-compiler-extension.h"
++
++extern bool kad_native_leaf_option (unsigned);
++
++namespace
++{
++bool
++has_option (unsigned id)
++{
++  for (unsigned i = 0; i < save_decoded_options_count; ++i)
++    if (!save_decoded_options[i].errors && save_decoded_options[i].opt_index == id)
++      return true;
++  return false;
++}
++
++/* Only audited controls are writable.  Other native optimizations and
++   options such as plugins, instrumentation and output stay read-only.  */
++int
++maximum (unsigned id)
++{
++  if (kad_native_leaf_option (id))
++    return 1;
++  switch (id)
++    {
++    case OPT_falign_functions:
++    case OPT_ffunction_sections:
++    case OPT_fdata_sections:
++    case OPT_fpreserve_vect_idioms:
++    case OPT_flim_after_jam:
++    case OPT_ftree_loop_invariant_split:
++    case OPT_fipa_array_load_inline:
++    case OPT_fcomponent_type_flow:
++    case OPT_funsafe_dynamic_cast_cache:
++    case OPT_finline_memcmp:
++    case OPT_ftree_constant_byte_range:
++    case OPT_ftree_immutable_loop_specialization:
++    case OPT_fipa_value_specialization:
++    case OPT_ftree_static_byte_cfg:
++    case OPT_ftree_bitset_store_coalescing:
++    case OPT_ftree_phiprop_disjoint_stores:
++    case OPT_fbit_scan_loop_idiom:
++    case OPT_fdebruijn_clz:
++    case OPT_ftree_replacement_index_prefetch:
++    case OPT_finline_memcmp_small_equality:
++    case OPT_finline_memcmp_prefix:
++    case OPT_ftree_constant_byte_range_cursor:
++    case OPT_ftree_immutable_loop_specialization_cursor:
++    case OPT_fipa_value_specialization_clone_budget:
++    case OPT_fipa_value_specialization_loop:
++    case OPT_fipa_value_specialization_shared_loop:
++    case OPT_fipa_value_specialization_cold:
++    case OPT_fipa_value_specialization_helper_expansion:
++    case OPT_fifcvt_allow_complicated_cmps:
++    case OPT_fif_conversion_gimple:
++    case OPT_fipa_ra:
++    case OPT_falign_jumps:
++    case OPT_falign_labels:
++    case OPT_falign_loops:
++#ifdef AARCH64_ABI_DEFAULT
++    case OPT_mmul_widen128:
++#endif
++      return 1;
++    case OPT__param_ifcvt_allow_register_renaming_:
++      return 2;
++    case OPT__param_early_inlining_insns_:
++    case OPT__param_max_inline_insns_auto_:
++    case OPT__param_inline_unit_growth_:
++    case OPT__param_max_inline_insns_single_:
++    case OPT__param_max_inline_insns_small_:
++    case OPT__param_max_inline_insns_size_:
++    case OPT__param_max_inline_insns_recursive_:
++    case OPT__param_max_inline_insns_recursive_auto_:
++    case OPT__param_large_function_insns_:
++    case OPT__param_large_function_growth_:
++    case OPT__param_large_unit_insns_:
++    case OPT__param_ipa_cp_eval_threshold_:
++    case OPT__param_ipa_cp_unit_growth_:
++    case OPT__param_ipa_cp_large_unit_insns_:
++      return 65536;
++    default:
++      return -1;
++    }
++}
++
++/* GCC common option handlers can establish effective explicit values without
++   setting a direct bit for the derived option.  Match those native sources.  */
++bool
++bundle_owns (unsigned id)
++{
++  if ((id == OPT__param_max_inline_insns_single_
++       || id == OPT__param_max_inline_insns_auto_) && has_option (OPT_finline_limit_))
++    return true;
++  if (flag_auto_bolt && (id == OPT_ffunction_sections || id == OPT_fipa_ra
++			 || id == OPT_falign_labels || id == OPT_falign_loops
++			 || id == OPT_falign_jumps))
++    return true;
++  if (!(cl_options[id].flags & CL_PARAMS) && id != OPT_fif_conversion_gimple)
++    return false;
++  if (id == OPT__param_ifcvt_allow_register_renaming_
++      || id == OPT__param_max_inline_insns_small_ || id == OPT__param_max_inline_insns_size_
++      || id == OPT__param_ipa_cp_large_unit_insns_)
++    return false;
++  return has_option (OPT_fcfgo_profile_generate)
++	 || has_option (OPT_fcfgo_profile_generate_)
++	 || has_option (OPT_fcfgo_profile_use) || has_option (OPT_fcfgo_profile_use_);
++}
++
++bool
++valid_alignment (const char *text)
++{
++  if (!text)
++    return true;
++  if (strnlen (text, 32) == 32)
++    return false;
++  for (const char *p = text;;)
++    {
++      char *end;
++      if (!ISDIGIT (*p) || strtoul (p, &end, 10) > 65536)
++	return false;
++      if (!*end)
++	break;
++      if (*end != ':')
++	return false;
++      p = end + 1;
++    }
++  auto_vec<unsigned> values;
++  return parse_and_check_align_values (text, NULL, values, false, UNKNOWN_LOCATION);
++}
++}
++
++bool
++oe_set_native_default (unsigned id, int value, const char *alignment)
++{
++  if (id >= cl_options_count)
++    goto bad;
++  {
++    const cl_option &o = cl_options[id];
++    int limit = maximum (id);
++    if (limit < 0 || o.cl_disabled || o.alias_target != N_OPTS
++	|| o.var_type != CLVC_INTEGER || o.cl_host_wide_int
++	|| o.flag_var_offset == (unsigned short)-1 || value < 0 || value > limit
++	|| (o.range_min >= 0 && value < o.range_min)
++	|| (o.range_max >= 0 && value > o.range_max)
++	|| *(const int *)option_flag_var (id, &global_options_set) || bundle_owns (id))
++      goto bad;
++    const char **string_value = NULL;
++    switch (id)
++      {
++      case OPT_falign_functions:
++	if (OPTION_SET_P (str_align_functions))
++	  goto bad;
++	string_value = &str_align_functions;
++	break;
++      case OPT_falign_jumps:
++	if (OPTION_SET_P (str_align_jumps))
++	  goto bad;
++	string_value = &str_align_jumps;
++	break;
++      case OPT_falign_loops:
++	if (OPTION_SET_P (str_align_loops))
++	  goto bad;
++	string_value = &str_align_loops;
++	break;
++      case OPT_falign_labels:
++	if (OPTION_SET_P (str_align_labels))
++	  goto bad;
++	string_value = &str_align_labels;
++	break;
++      default:
++	break;
++      }
++    if ((!string_value && alignment) || !valid_alignment (alignment))
++      goto bad;
++    set_option (&global_options, NULL, id, value, NULL, DK_UNSPECIFIED,
++		UNKNOWN_LOCATION, NULL);
++    if (string_value)
++      *string_value = alignment;
++    return true;
++  }
++bad:
++  error ("rejected native optimization default for option %u", id);
++  return false;
++}
++
++bool
++oe_set_lto_partition (int partition)
++{
++  if (flag_wpa && !OPTION_SET_P (flag_lto_partition)
++      && (partition == LTO_PARTITION_ONE || partition == LTO_PARTITION_BALANCED
++	  || partition == LTO_PARTITION_1TO1 || partition == LTO_PARTITION_MAX))
++    {
++      flag_lto_partition = static_cast<decltype (flag_lto_partition)> (partition);
++      return true;
++    }
++  error ("rejected native LTO partition default");
++  return false;
++}
+diff --git a/gcc/oe-provider.cc b/gcc/oe-provider.cc
+new file mode 100644
+index 000000000..0899b725d
+--- /dev/null
++++ b/gcc/oe-provider.cc
+@@ -0,0 +1,366 @@
++/* Protected discovery of the configured native optimization provider.
++   SPDX-License-Identifier: GPL-3.0-or-later  */
++#include "config.h"
++#define INCLUDE_DLFCN_H
++#define INCLUDE_MEMORY
++#include "system.h"
++#include "coretypes.h"
++#include "diagnostic-core.h"
++#include "kad-install.h"
++#include "oe-provider.h"
++#include "oe-sealed-context.h"
++
++namespace
++{
++int state, transport = -1, lease = -1;
++void *session;
++const oe_provider_api_v1 *provider;
++#if defined (HAVE_KAD_SEALED_CONTEXT) && defined (ENABLE_PLUGIN)
++void *bootstrap;
++int bootstrap_fd = -1;
++bool
++protected_fd (int fd, bool dir)
++{
++  struct stat s;
++  return fstat (fd, &s) == 0 && s.st_uid == 0 && !(s.st_mode & 0022)
++	 && (dir ? S_ISDIR (s.st_mode) : S_ISREG (s.st_mode));
++}
++/* Every parent and final component is checked; ENOENT is optional only at
++   the final configuration file, never at a symlink or an unsafe parent.  */
++int
++protected_file (const char *path, bool optional)
++{
++  if (!path || path[0] != '/' || strlen (path) >= 4096)
++    return -2;
++  int dir = open ("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++  if (dir < 0 || !protected_fd (dir, true))
++    {
++      if (dir >= 0)
++	close (dir);
++      return -2;
++    }
++  char *copy = xstrdup (path + 1), *part = copy;
++  int result = -2;
++  while (*part)
++    {
++      char *slash = strchr (part, '/');
++      if (slash)
++	*slash = 0;
++      if (!*part)
++	break;
++      /* Native GCC exec prefixes contain bin/../libexec.  Traverse these
++	 directory components through the same protected descriptors, rather
++	 than realpath-ing past a symlink or skipping a parent ownership check.
++	 The final component must still be a regular file.  */
++      int fd = openat (dir, part,
++		       O_RDONLY | O_NOFOLLOW | O_CLOEXEC
++			   | (slash ? O_DIRECTORY : O_NONBLOCK));
++      if (fd < 0)
++	{
++	  if (!slash && optional && errno == ENOENT)
++	    result = -1;
++	  break;
++	}
++      if (!protected_fd (fd, slash != NULL))
++	{
++	  close (fd);
++	  break;
++	}
++      if (!slash)
++	{
++	  result = fd;
++	  break;
++	}
++      close (dir);
++      dir = fd;
++      part = slash + 1;
++    }
++  close (dir);
++  free (copy);
++  return result;
++}
++bool
++same_image (int fd, void *address, bool executable = true, size_t *available = NULL)
++{
++  struct stat s;
++  if (available)
++    *available = 0;
++  if (!address || fstat (fd, &s) || !S_ISREG (s.st_mode) || s.st_size <= 0)
++    return false;
++  /* Compare live VMA identities.  With overlayfs, fstat and mmap may report
++     different devices for the same file.  Keep the reference mapped until
++     the scan is complete, and hold the dlopen handle throughout.  */
++  void *base = mmap (NULL, 1, PROT_READ, MAP_PRIVATE, fd, 0);
++  if (base == MAP_FAILED)
++    return false;
++  auto unmap = [] (void *p) { munmap (p, 1); };
++  std::unique_ptr<void, decltype (unmap)> reference (base, unmap);
++  auto close_maps = [] (FILE *file) { fclose (file); };
++  std::unique_ptr<FILE, decltype (close_maps)> maps
++    (fopen ("/proc/self/maps", "r"), close_maps);
++  if (!maps)
++    return false;
++  struct Backing
++  {
++    unsigned major_dev, minor_dev;
++    unsigned long long inode;
++  } expected = {}, actual = {};
++  const uintptr_t reference_address = (uintptr_t) reference.get ();
++  const uintptr_t target_address = (uintptr_t) address;
++  char line[8192];
++  unsigned total = 0;
++  while (fgets (line, sizeof line, maps.get ()))
++    {
++      unsigned long long first, last, offset;
++      char permissions[5];
++      Backing backing;
++      total += strlen (line);
++      if (total > 1024 * 1024
++	  || sscanf (line, "%llx-%llx %4s %llx %x:%x %llu", &first, &last,
++		     permissions, &offset, &backing.major_dev, &backing.minor_dev,
++		     &backing.inode) != 7 || first >= last)
++	return false;
++      bool ref = first <= reference_address && reference_address < last;
++      bool target = first <= target_address && target_address < last;
++      if (!ref && !target)
++	continue;
++      if (!backing.inode
++	  || (ref && (expected.inode || permissions[0] != 'r'
++		      || first != reference_address || offset))
++	  || (target && (actual.inode
++			 || (executable ? permissions[2] != 'x'
++					: permissions[0] != 'r'))))
++	return false;
++      if (ref)
++	expected = backing;
++      if (target)
++	{
++	  actual = backing;
++	  if (available)
++	    *available = last - target_address;
++	}
++    }
++  return !ferror (maps.get ()) && feof (maps.get ()) && expected.inode
++	 && expected.major_dev == actual.major_dev
++	 && expected.minor_dev == actual.minor_dev
++	 && expected.inode == actual.inode;
++}
++void *
++bootstrap_symbol (const char *name, bool executable = true)
++{
++  dlerror ();
++  void *symbol = dlsym (bootstrap, name);
++  return !dlerror () && symbol && same_image (bootstrap_fd, symbol, executable)
++	     ? symbol
++	     : NULL;
++}
++
++bool
++registration_path (int fd, char *bytes, size_t size)
++{
++  struct stat st;
++  const char header[] = "version=1\nprovider=";
++  if (fstat (fd, &st) || st.st_size <= (off_t)sizeof header
++      || st.st_size >= (off_t)size
++      || pread (fd, bytes, st.st_size, 0) != st.st_size
++      || memcmp (bytes, header, sizeof header - 1) || bytes[sizeof header - 1] != '/'
++      || bytes[st.st_size - 1] != '\n')
++    return false;
++  bytes[st.st_size - 1] = 0;
++  for (off_t i = sizeof header - 1; i < st.st_size - 1; ++i)
++    if ((unsigned char)bytes[i] <= ' ' || bytes[i] == 127)
++      return false;
++  char *path = bytes + sizeof header - 1;
++  if (strstr (path, "/../") || strstr (path, "/./") || strstr (path, "//"))
++    return false;
++  memmove (bytes, path, strlen (path) + 1);
++  return true;
++}
++
++bool
++valid_api (const oe_provider_api_v1 *api)
++{
++  size_t readable;
++  if (!api || !same_image (bootstrap_fd, (void *)api, false, &readable)
++      || readable < sizeof *api || api->size != sizeof *api || api->version != 1
++      || !same_image (bootstrap_fd, (void *)api->identity, false, &readable))
++    return false;
++  const char *end = (const char *)memchr (api->identity, 0, MIN (readable, 64u));
++  if (!end || end == api->identity)
++    return false;
++  for (const char *p = api->identity; p != end; ++p)
++    if (!(ISALNUM (*p) || *p == '-' || *p == '_'))
++      return false;
++  void *entries[] = { kad_object_pointer (api->open), kad_object_pointer (api->describe),
++		      kad_object_pointer (api->extension), kad_object_pointer (api->lookup),
++		      kad_object_pointer (api->release) };
++  for (void *address : entries)
++    if (!address || !same_image (bootstrap_fd, address))
++      return false;
++  return true;
++}
++
++#endif
++int
++reject (const char *stage)
++{
++  error ("installed optimization provider %qs rejected at %s",
++	 provider ? provider->identity : "(registration)", stage);
++  return state = -1;
++}
++}
++
++int
++kad_install_open (const Kad14CompilerAttachV1 *compiler, const char *generation,
++		  int inherited, bool inherited_context, bool pin_only, bool required)
++{
++  if (state)
++    return state;
++  bool obligated = required || generation || inherited >= 0 || inherited_context;
++#if defined (HAVE_KAD_SEALED_CONTEXT) && defined (ENABLE_PLUGIN)
++  /* Automatic discovery and optional pinning cannot block native work.
++     A selected generation, inherited context or controlled LTO input
++     must still obtain a verified session.  */
++  const auto unavailable = [obligated] (const char *stage)
++    {
++      if (obligated)
++	return reject (stage);
++      kad_install_decline ();
++      return 0;
++    };
++  int config = protected_file ("/etc/gcc-optimization-provider.conf", true);
++  if (config == -1)
++    {
++      if (!obligated)
++	return 0;
++      error ("controlled compiler input requires an installed component");
++      return state = -1;
++    }
++  if (config < 0)
++    return unavailable ("registration access");
++  char path[4096];
++  bool ok = registration_path (config, path, sizeof path);
++  close (config);
++  if (!ok)
++    return unavailable ("registration format");
++  bootstrap_fd = protected_file (path, false);
++  if (bootstrap_fd < 0)
++    return unavailable ("registered provider image");
++  char descriptor[64];
++  snprintf (descriptor, sizeof descriptor, "/proc/self/fd/%d", bootstrap_fd);
++  bootstrap = dlopen (descriptor, RTLD_NOW | RTLD_LOCAL);
++  if (!bootstrap || !bootstrap_symbol ("plugin_is_GPL_compatible", false))
++    return unavailable ("registered provider declaration");
++  auto entry = kad_function_pointer<oe_provider_entry_v1> (
++      bootstrap_symbol ("gcc_optimization_provider_v1"));
++  if (!entry || !valid_api (provider = entry ()))
++    {
++      provider = NULL;
++      return unavailable ("bootstrap interface");
++    }
++  unsigned flags = (pin_only ? OE_PROVIDER_PIN : 0)
++		   | (inherited_context ? OE_PROVIDER_CONTEXT : 0)
++		   | (required ? OE_PROVIDER_REQUIRED : 0);
++  unsigned status = provider->open (compiler, generation, inherited, flags, &session);
++  if (status || !session || provider->describe (session, &transport, &lease))
++    return unavailable ("generation selection");
++  if (transport == -1 && lease == -1 && !obligated)
++    return state = 1;
++  if (transport < 3 || lease < 3 || transport == lease
++      || fcntl (transport, F_SETFD, FD_CLOEXEC) < 0
++      || fcntl (lease, F_SETFD, FD_CLOEXEC) < 0)
++    return unavailable ("child reference");
++  return state = 1;
++#else
++  (void)compiler;
++  (void)pin_only;
++  if (obligated)
++    {
++      error ("required optimization provider is unsupported");
++      return state = -1;
++    }
++  return 0;
++#endif
++}
++
++bool
++kad_install_active ()
++{
++  return state == 1;
++}
++
++bool
++kad_install_customer ()
++{
++  return state == 1 && !strcmp (provider->identity, "kad");
++}
++
++void
++kad_install_decline ()
++{
++#if defined (HAVE_KAD_SEALED_CONTEXT) && defined (ENABLE_PLUGIN)
++  if (session)
++    provider->release (session);
++  if (bootstrap)
++    dlclose (bootstrap);
++  if (bootstrap_fd >= 0)
++    close (bootstrap_fd);
++  provider = NULL;
++  session = bootstrap = NULL;
++  bootstrap_fd = -1;
++#endif
++  state = 0;
++  transport = lease = -1;
++}
++
++int
++kad_install_transport_fd ()
++{
++  return transport;
++}
++
++void
++kad_install_set_inheritance (bool inherit)
++{
++  const int descriptors[] = { transport, lease };
++#if defined (HAVE_KAD_SEALED_CONTEXT) && defined (ENABLE_PLUGIN)
++  for (int fd : descriptors)
++    if (fd >= 3 && fcntl (fd, F_SETFD, inherit ? 0 : FD_CLOEXEC) < 0)
++      fatal_error (UNKNOWN_LOCATION, "cannot set provider reference inheritance: %m");
++#else
++  (void)descriptors;
++  (void)inherit;
++#endif
++}
++
++void *
++kad_install_extension (unsigned role, bool required)
++{
++  void *entry = NULL;
++  unsigned status = state == 1 ? provider->extension (session, role, &entry)
++			       : OE_PROVIDER_UNAVAILABLE;
++  if (!status && entry)
++    return entry;
++  if (status != OE_PROVIDER_UNAVAILABLE || required)
++    reject ("role resolution");
++  return NULL;
++}
++
++void *
++kad_install_symbol (const char *name, bool required)
++{
++  void *entry = NULL;
++  unsigned status = state == 1 ? provider->lookup (session, name, &entry)
++			       : OE_PROVIDER_UNAVAILABLE;
++  if (!status && entry)
++    return entry;
++  if (status != OE_PROVIDER_UNAVAILABLE || required)
++    error ("installed provider service %qs rejected", name);
++  return NULL;
++}
++bool
++kad_install_valid_generation (const char *value)
++{
++  return !value
++	 || (strspn (value, "0123456789abcdef") == 64 && !value[64]);
++}
+diff --git a/gcc/oe-provider.h b/gcc/oe-provider.h
+new file mode 100644
+index 000000000..33556ae89
+--- /dev/null
++++ b/gcc/oe-provider.h
+@@ -0,0 +1,36 @@
++/* GCC4OE optional provider bootstrap v1.  Private provider state stays in
++   the provider process handle.  SPDX-License-Identifier: GPL-3.0-or-later  */
++#ifndef GCC_OE_PROVIDER_H
++#define GCC_OE_PROVIDER_H
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++enum oe_provider_status { OE_PROVIDER_OK = 0, OE_PROVIDER_UNAVAILABLE = 17 };
++enum oe_provider_open_flags {
++  OE_PROVIDER_PIN = 1, OE_PROVIDER_CONTEXT = 2, OE_PROVIDER_REQUIRED = 4
++};
++enum oe_provider_role { OE_PROVIDER_DRIVER = 1, OE_PROVIDER_FRONTEND = 2 };
++
++/* The host owns the native compiler descriptor.  It remains live while the
++   provider validates it.  Other pointers are borrowed until release.  The
++   provider returns an authenticated selection, with immutable read-only
++   reference and lease descriptors for subprocesses.  An ordinary no-action
++   provider may return -1 for both.  Pinning must not map an optimization
++   role.  Inherited opens validate the issuing provider and generation.  */
++struct oe_provider_api_v1
++{
++  uint32_t size, version;
++  const char *identity;
++  uint32_t (*open) (const void *compiler, const char *generation, int inherited,
++		    uint32_t flags, void **session);
++  uint32_t (*describe) (void *session, int *reference, int *lease);
++  uint32_t (*extension) (void *session, uint32_t role, void **entry);
++  uint32_t (*lookup) (void *session, const char *name, void **entry);
++  void (*release) (void *session);
++};
++typedef const struct oe_provider_api_v1 *(*oe_provider_entry_v1) (void);
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/gcc/oe-sealed-context.h b/gcc/oe-sealed-context.h
+new file mode 100644
+index 000000000..c77b71af2
+--- /dev/null
++++ b/gcc/oe-sealed-context.h
+@@ -0,0 +1,22 @@
++/* Native Linux exposes this transport only when its actual headers provide
++   the complete sealed, read-only fd contract.  Other hosts stay native.
++   SPDX-License-Identifier: GPL-3.0-or-later  */
++#ifndef GCC_OE_SEALED_CONTEXT_H
++#define GCC_OE_SEALED_CONTEXT_H
++#if defined (__linux__)
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/syscall.h>
++#if !defined (MFD_ALLOW_SEALING) && defined (__has_include)
++#if __has_include (<linux/memfd.h>)
++#include <linux/memfd.h>
++#endif
++#endif
++#if defined (SYS_memfd_create) && defined (MFD_ALLOW_SEALING) && defined (MFD_CLOEXEC) \
++    && defined (F_GET_SEALS) && defined (F_ADD_SEALS) && defined (F_SEAL_SEAL) \
++    && defined (F_SEAL_WRITE) && defined (F_SEAL_GROW) && defined (F_SEAL_SHRINK) \
++    && defined (F_DUPFD_CLOEXEC) && defined (F_SETFD) && defined (FD_CLOEXEC)
++#define HAVE_KAD_SEALED_CONTEXT 1
++#endif
++#endif
++#endif
+diff --git a/gcc/optc-gen.awk b/gcc/optc-gen.awk
+index 0eccb1951..0df163118 100644
+--- a/gcc/optc-gen.awk
++++ b/gcc/optc-gen.awk
+@@ -488,6 +488,66 @@ for (i = 0; i < n_opts; i++) {
+ 
+ print "};"
+ 
++## Only the listed independent boolean options can be set through this interface.
++## Other options can still be reported to the component.
++split ("ftree-copy-prop ftree-dce ftree-dse ftree-fre ftree-sink " \
++       "ftree-sra ftree-tail-merge ftree-phiprop", kad_leaf_names, " ");
++for (kad_i in kad_leaf_names)
++  kad_reviewed_leaf[kad_leaf_names[kad_i]] = 1;
++for (kad_i = 0; kad_i < n_opts; ++kad_i)
++  {
++    if (kad_i + 1 < n_opts && opts[kad_i] == opts[kad_i + 1])
++      continue;
++    kad_var = var_name(merged_flags[kad_i]);
++    if (kad_var != "")
++      kad_var_uses[kad_var]++;
++  }
++print "\n/* Native boolean options that the component can set.  */"
++print "bool kad_native_leaf_option (unsigned);"
++print "bool kad_native_leaf_option (unsigned option)"
++print "{"
++print "  switch (option)"
++print "    {"
++for (kad_i = 0; kad_i < n_opts; ++kad_i)
++  {
++    if (kad_i + 1 < n_opts && opts[kad_i] == opts[kad_i + 1])
++      continue;
++    if (!(opts[kad_i] in kad_reviewed_leaf))
++      continue;
++    kad_flags = merged_flags[kad_i];
++    kad_var = var_name(kad_flags);
++    kad_init = opt_args("Init", kad_flags);
++    kad_dependency = enables[opts[kad_i]] != "";
++    for (kad_lang = 0; kad_lang < n_langs; ++kad_lang)
++      if (enables[lang_sanitized_name(langs[kad_lang]), opts[kad_i]] != "")
++	kad_dependency = 1;
++    if (!flag_set_p("Common", kad_flags) \
++	|| !flag_set_p("Optimization", kad_flags) \
++	|| flag_set_p("(Joined.*|Separate|UInteger|Host_Wide_Int|Mask.*|" \
++		       "InverseMask.*|Defer|Enum.*|Alias.*|Target|Warning|" \
++		       "RejectNegative)", kad_flags) \
++	|| kad_var == "" || kad_var_uses[kad_var] != 1 \
++	|| nth_arg(1, opt_args("Var", kad_flags)) != "" \
++	|| opt_args("Negative", kad_flags) != "" \
++	|| opt_args("EnabledBy", kad_flags) != "" \
++	|| opt_args("LangEnabledBy", kad_flags) != "" || kad_dependency \
++	|| (kad_init != "" && kad_init != "0" && kad_init != "1"))
++      {
++	print "#error reviewed scalar option changed: " opts[kad_i];
++	continue;
++      }
++    kad_leaf_found[opts[kad_i]] = 1;
++    print "    case " opt_enum(opts[kad_i]) ":";
++    print "      return true;";
++  }
++for (kad_name in kad_reviewed_leaf)
++  if (!kad_leaf_found[kad_name])
++    print "#error missing reviewed scalar option: " kad_name;
++print "    default:"
++print "      return false;"
++print "    }"
++print "}"
++
+ print "\n\n"
+ print "bool                                                                  "
+ print "common_handle_option_auto (struct gcc_options *opts,                  "
+diff --git a/gcc/opts.cc b/gcc/opts.cc
+index 2e2e61e99..18ee8a4e9 100644
+--- a/gcc/opts.cc
++++ b/gcc/opts.cc
+@@ -1696,6 +1696,11 @@ print_filtered_help (unsigned int include_flags,
+ 	    continue;
+ 	}
+ 
++      /* Internal component controls are not user-facing help options.  */
++      if (i == OPT_fkad_ || i == OPT_fkad_context_fd_
++	  || i == OPT_fkad_generation_ || i == OPT_fkad_install_fd_)
++	continue;
++
+       /* Skip unwanted switches.  */
+       if ((option->flags & exclude_flags) != 0)
+ 	continue;
+diff --git a/gcc/passes.cc b/gcc/passes.cc
+index 024498f73..09944b588 100644
+--- a/gcc/passes.cc
++++ b/gcc/passes.cc
+@@ -51,6 +51,7 @@ along with GCC; see the file COPYING3.  If not see
+ #include "tree-dfa.h"
+ #include "tree-ssa.h"
+ #include "tree-pass.h"
++#include "oe-compiler-extension.h"
+ #include "plugin.h"
+ #include "ipa-utils.h"
+ #include "tree-pretty-print.h" /* for dump_function_header */
+@@ -2659,6 +2660,16 @@ execute_one_pass (opt_pass *pass)
+ 
+   current_pass = pass;
+ 
++  struct scoped_extension_defaults
++  {
++    int saved;
++    ~scoped_extension_defaults ()
++    {
++      if (saved >= 0)
++	oe_frontend_extension->leave_pass (saved);
++    }
++  } defaults = { oe_frontend_extension ? oe_frontend_extension->enter_pass (pass) : -1 };
++
+   /* Check whether gate check should be avoided.
+      User controls the value of the gate through the parameter "gate_status". */
+   gate_status = pass->gate (cfun);
+diff --git a/gcc/testsuite/gcc.dg/lto/array-load-inline-native-both_0.c b/gcc/testsuite/gcc.dg/lto/array-load-inline-native-both_0.c
+new file mode 100644
+index 000000000..7bc51dabe
+--- /dev/null
++++ b/gcc/testsuite/gcc.dg/lto/array-load-inline-native-both_0.c
+@@ -0,0 +1,6 @@
++/* { dg-lto-do run } */
++/* { dg-lto-options { { -O3 -flto -flto-partition=one -fno-ipa-cp -fno-ipa-cp-clone -fdump-tree-optimized -fipa-array-load-inline } } } */
++
++#include "array-load-inline-native.h"
++
++/* { dg-final { scan-ltrans-tree-dump-not "= tbl\\[" "optimized" } } */
+diff --git a/gcc/testsuite/gcc.dg/lto/array-load-inline-native-compile_0.c b/gcc/testsuite/gcc.dg/lto/array-load-inline-native-compile_0.c
+new file mode 100644
+index 000000000..1fa66c2fa
+--- /dev/null
++++ b/gcc/testsuite/gcc.dg/lto/array-load-inline-native-compile_0.c
+@@ -0,0 +1,7 @@
++/* { dg-lto-do run } */
++/* { dg-lto-options { { -O3 -flto -flto-partition=one -fno-ipa-cp -fno-ipa-cp-clone -fdump-tree-optimized -fipa-array-load-inline } } } */
++/* { dg-suppress-ld-options "-fipa-array-load-inline" } */
++
++#include "array-load-inline-native.h"
++
++/* { dg-final { scan-ltrans-tree-dump "= tbl\\[" "optimized" } } */
+diff --git a/gcc/testsuite/gcc.dg/lto/array-load-inline-native-link_0.c b/gcc/testsuite/gcc.dg/lto/array-load-inline-native-link_0.c
+new file mode 100644
+index 000000000..9aa5801a7
+--- /dev/null
++++ b/gcc/testsuite/gcc.dg/lto/array-load-inline-native-link_0.c
+@@ -0,0 +1,7 @@
++/* { dg-lto-do run } */
++/* { dg-lto-options { { -O3 -flto -flto-partition=one -fno-ipa-cp -fno-ipa-cp-clone -fdump-tree-optimized } } } */
++/* { dg-extra-ld-options "-fipa-array-load-inline" } */
++
++#include "array-load-inline-native.h"
++
++/* { dg-final { scan-ltrans-tree-dump-not "= tbl\\[" "optimized" } } */
+diff --git a/gcc/testsuite/gcc.dg/lto/array-load-inline-native-off_0.c b/gcc/testsuite/gcc.dg/lto/array-load-inline-native-off_0.c
+new file mode 100644
+index 000000000..02efc09b2
+--- /dev/null
++++ b/gcc/testsuite/gcc.dg/lto/array-load-inline-native-off_0.c
+@@ -0,0 +1,7 @@
++/* { dg-lto-do run } */
++/* { dg-lto-options { { -O3 -flto -flto-partition=one -fno-ipa-cp -fno-ipa-cp-clone -fdump-tree-optimized -fipa-array-load-inline } } } */
++/* { dg-extra-ld-options "-fno-ipa-array-load-inline" } */
++
++#include "array-load-inline-native.h"
++
++/* { dg-final { scan-ltrans-tree-dump "= tbl\\[" "optimized" } } */
+diff --git a/gcc/testsuite/gcc.dg/lto/array-load-inline-native.h b/gcc/testsuite/gcc.dg/lto/array-load-inline-native.h
+new file mode 100644
+index 000000000..90b88e4c5
+--- /dev/null
++++ b/gcc/testsuite/gcc.dg/lto/array-load-inline-native.h
+@@ -0,0 +1,18 @@
++static unsigned tbl[16];
++
++static unsigned __attribute__((noinline))
++read_table (unsigned i)
++{
++  for (unsigned n = 0; n < 16; ++n)
++    tbl[n] = n * 11 + 7;
++  return tbl[i];
++}
++
++int main (int argc, char **argv)
++{
++  (void) argv;
++  unsigned i = (unsigned) argc & 15;
++  if (read_table (i) != i * 11 + 7)
++    __builtin_abort ();
++  return 0;
++}
+diff --git a/gcc/testsuite/gcc.dg/lto/kad-native-main_0.c b/gcc/testsuite/gcc.dg/lto/kad-native-main_0.c
+new file mode 100644
+index 000000000..7bfaf5075
+--- /dev/null
++++ b/gcc/testsuite/gcc.dg/lto/kad-native-main_0.c
+@@ -0,0 +1,12 @@
++/* Ordinary LTO must not inspect inline clones as protected entry points.  */
++/* { dg-lto-do run } */
++/* { dg-lto-options { { -O3 -flto -fno-early-inlining } } } */
++int main (int argc, char **argv)
++{
++  return argc == 0;
++}
++
++__attribute__((used, externally_visible)) int invoke_main (void)
++{
++  return main (0, 0);
++}
+diff --git a/gcc/testsuite/oe-provider-lto.py b/gcc/testsuite/oe-provider-lto.py
+new file mode 100644
+index 000000000..cd2f167d0
+--- /dev/null
++++ b/gcc/testsuite/oe-provider-lto.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Exercise the native reader on ordinary and damaged controlled objects."""
++import argparse
++import pathlib
++import shlex
++import shutil
++import struct
++import subprocess
++
++parser = argparse.ArgumentParser()
++parser.add_argument("--cc", required=True)
++parser.add_argument("--work", required=True, type=pathlib.Path)
++args = parser.parse_args()
++work = args.work.resolve()
++work.mkdir(parents=True, exist_ok=True)
++cc = shlex.split(args.cc)
++
++
++def run(command, ok=True):
++    result = subprocess.run([str(i) for i in command], stdout=subprocess.PIPE,
++                            stderr=subprocess.PIPE, timeout=90)
++    if (result.returncode == 0) != ok:
++        raise RuntimeError((command, result.returncode, result.stderr.decode()))
++    return result
++
++
++def tool(name):
++    found = run(cc + ["-print-prog-name=" + name]).stdout.decode().strip()
++    return shutil.which(found) or found
++
++
++source = work / "main.c"
++source.write_text("int main(void) { return 0; }\n")
++plain = work / "plain.o"
++flags = ["-O2", "-flto", "-fkad=off"]
++run(cc + flags + ["-c", source, "-o", plain])
++exe = work / "plain"
++run(cc + flags + [plain, "-o", exe])
++run([exe])
++dump = run([tool("objdump"), "-h", plain]).stdout.decode().splitlines()
++names = [line.split()[1] for line in dump if len(line.split()) >= 2
++         and line.split()[1].startswith(".gnu.lto_.lto.")]
++if len(names) != 1:
++    raise RuntimeError("expected exactly one native LTO header")
++header = work / "header"
++run([tool("objcopy"), "--dump-section", names[0] + "=" + str(header), plain])
++raw = bytearray(header.read_bytes())
++if len(raw) < 6 or raw[5]:
++    raise RuntimeError("unexpected native LTO header")
++minor = struct.unpack_from("<h", raw, 2)[0]
++struct.pack_into("<h", raw, 2, -minor - 1)
++raw[5] = 0x4b
++header.write_bytes(raw)
++broken = work / "controlled-without-record.o"
++run([tool("objcopy"), "--update-section", names[0] + "=" + str(header), plain, broken])
++archive = work / "libbroken.a"
++run([tool("ar"), "rcs", archive, broken])
++for label, inputs in (("object", [broken]), ("archive", [archive])):
++    output = work / label
++    failure = run(cc + flags + inputs + ["-o", output], ok=False)
++    if b"controlled" not in failure.stderr or output.exists():
++        raise RuntimeError((label, failure.stderr.decode()))
++print("PASS ordinary native LTO and rejection of damaged direct/archive inputs")
+diff --git a/gcc/toplev.cc b/gcc/toplev.cc
+index 01c72a5e3..5a3640bd7 100644
+--- a/gcc/toplev.cc
++++ b/gcc/toplev.cc
+@@ -94,6 +94,7 @@ along with GCC; see the file COPYING3.  If not see
+ #include "gcc-urlifier.h"
+ 
+ #include "selftest.h"
++#include "oe-compiler-extension.h"
+ 
+ #ifdef HAVE_isl
+ #include <isl/version.h>
+@@ -582,6 +583,8 @@ compile_file (void)
+   /* This must be at the end.  Some target ports emit end of file directives
+      into the assembly file here, and hence we cannot output anything to the
+      assembly file after this point.  */
++  if (oe_frontend_extension)
++    oe_frontend_extension->finish_file (asm_out_file);
+   targetm.asm_out.file_end ();
+ 
+   timevar_stop (TV_PHASE_LATE_ASM);
+@@ -1699,6 +1702,9 @@ process_options ()
+ 					DK_ERROR, UNKNOWN_LOCATION);
+     }
+ 
++  /* Resolve optional automatic actions before capturing function defaults.  */
++  oe_load_frontend (false);
++
+   /* Save the current optimization options.  */
+   optimization_default_node
+     = build_optimization_node (&global_options, &global_options_set);
