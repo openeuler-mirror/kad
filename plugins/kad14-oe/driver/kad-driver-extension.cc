@@ -8,9 +8,9 @@
 #include "opts.h"
 #include "diagnostic.h"
 #include "kad-driver.h"
-#include "kad-install.h"
+#include <kad-install.h>
 #include "kad-native-scalars.h"
-#include "oe-compiler-extension.h"
+#include <oe-compiler-extension.h>
 #include "oe-extension-layout.h"
 
 extern "C" { int plugin_is_GPL_compatible; }

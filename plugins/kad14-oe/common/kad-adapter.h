@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later  */
 #ifndef GCC_KAD_ADAPTER_H
 #define GCC_KAD_ADAPTER_H
-#include "kad-guard-abi.h"
+#include "kad/guard.h"
 extern void kad_frontend_initialize ();
 extern void kad_prepare_function_options ();
 extern void kad_adjust_function_options ();

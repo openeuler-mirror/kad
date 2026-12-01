@@ -14,7 +14,7 @@
 #include "kad-adapter.h"
 #include "kad-lto.h"
 #include "kad-main.h"
-#include "oe-compiler-extension.h"
+#include <oe-compiler-extension.h>
 #include "oe-extension-layout.h"
 
 extern "C" { int plugin_is_GPL_compatible; }
@@ -27,12 +27,17 @@ static const oe_option_executor *native_executor;
 bool
 kad_write_default (unsigned id, int value, const char *text)
 {
-  return native_executor->set_default (id, value, text);
+  if (!native_executor->set_default (id, value, text))
+    fatal_error (input_location, "failed to apply native option %qs",
+                 id < cl_options_count ? cl_options[id].opt_text : "<unknown>");
+  return true;
 }
 bool
 kad_write_partition (int partition)
 {
-  return native_executor->set_lto_partition (partition);
+  if (!native_executor->set_lto_partition (partition))
+    fatal_error (input_location, "failed to apply native LTO partition");
+  return true;
 }
 
 namespace

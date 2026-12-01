@@ -14,10 +14,11 @@
 #include "langhooks.h"
 #include "diagnostic-core.h"
 #include "kad-adapter.h"
-#include "oe-compiler-extension.h"
-#include "kad-install.h"
-#include "kad-compatibility.h"
-#include "oe-native-architecture.h"
+#include <oe-compiler-extension.h>
+#include <kad-install.h>
+#include <kad-compatibility.h>
+#include "kad14/compatibility-keys.h"
+#include <oe-native-architecture.h>
 /* flags.h uses these helper names; this adapter only reads flag_align_*. */
 #undef align_jumps
 #undef align_labels

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Test function-action negotiation across Core interface versions."""
 from pathlib import Path
+import os
 import subprocess, tempfile, sys
 root=Path(__file__).resolve().parents[2]
 fixture=(root/'tests/unit/kad14-bridge-v12.cc').read_text().split('int main() {',1)[0]
@@ -55,7 +56,7 @@ with tempfile.TemporaryDirectory() as temporary:
  (work/'kad14-policy-config.h').write_text('#define KAD14_POLICY_SHA "policy"\n')
  source=work/'test.cc';source.write_text(fixture+body)
  exe=work/('test.exe' if sys.platform=='win32' else 'test')
- command=['g++','-std=c++17','-static','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
+ command=[os.environ.get("CXX", "g++"),'-std=c++17','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
    '-DKAD14_CORE_TEST','-DKAD14_DEVELOPMENT_R01','-DKAD14_DEVELOPMENT_G1','-DKAD14_DEVELOPMENT_LTO',
    '-DKAD14_RELEASE_LIST2_R01=0','-DKAD14_RELEASE_LIST2_ACTIONS=0x1ffcfef8u',
    '-I'+str(work),'-I'+str(root/'tests/unit'),'-I'+str(root/'include'),'-I'+str(root/'src/kad14'),

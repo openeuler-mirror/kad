@@ -106,6 +106,11 @@ tree append_assign(gimple_seq *seq, tree type, enum tree_code code,
   return name;
 }
 
+bool abnormal_name(tree operand)
+{
+  return TREE_CODE(operand) == SSA_NAME && SSA_NAME_OCCURS_IN_ABNORMAL_PHI(operand);
+}
+
 /* Exactly one conditional arm has exactly one pure binary assignment, the
    other is the direct edge to a join containing exactly one PHI.  We keep
    the branch and its old pure computation; existing GNU cleanup removes
@@ -125,7 +130,7 @@ bool visit_join(basic_block join, bool &candidate)
     return false;
   tree result = gimple_phi_result(phi);
   tree type = TREE_TYPE(result);
-  if (!unsigned_word_type(type))
+  if (!unsigned_word_type(type) || abnormal_name(result))
     return false;
 
   edge direct = nullptr, via = nullptr, to_middle = nullptr;
@@ -167,7 +172,8 @@ bool visit_join(basic_block join, bool &candidate)
   gcond *condition = as_a<gcond *>(last);
   enum tree_code cmp = gimple_cond_code(condition);
   tree cl = gimple_cond_lhs(condition), cr = gimple_cond_rhs(condition);
-  if (!comparison_code(cmp) || !ordinary_integer(cl) || !ordinary_integer(cr))
+  if (!comparison_code(cmp) || !ordinary_integer(cl) || !ordinary_integer(cr)
+      || abnormal_name(cl) || abnormal_name(cr))
     return false;
   if (!(to_middle->flags & (EDGE_TRUE_VALUE | EDGE_FALSE_VALUE)))
     return false;
@@ -179,7 +185,8 @@ bool visit_join(basic_block join, bool &candidate)
   tree value = gimple_assign_lhs(operation);
   tree base = gimple_assign_rhs1(operation);
   tree constant = gimple_assign_rhs2(operation);
-  if (TREE_CODE(value) != SSA_NAME || !has_single_use(value)
+  if (TREE_CODE(value) != SSA_NAME || abnormal_name(value) || abnormal_name(base)
+      || !has_single_use(value)
       || !types_compatible_p(type, TREE_TYPE(value))
       || !types_compatible_p(type, TREE_TYPE(base))
       || (TREE_CODE(base) != SSA_NAME && TREE_CODE(base) != INTEGER_CST)

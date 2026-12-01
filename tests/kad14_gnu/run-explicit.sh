@@ -51,4 +51,8 @@ nm empty > empty.nm
 reject_match '__kad' empty.nm
 if "$tc/bin/gcc" -O3 -fplugin="$component/kad.so" -fplugin-arg-kad-mode=on -c empty.c -o invalid.o 2>invalid.log; then exit 1; fi
 grep -q 'invalid mode' invalid.log
+# Exercise a normal nonlocal return with the same supported compiler and plugin.
+"$tc/bin/gcc" -O2 -fplugin="$component/kad.so" -fplugin-arg-kad-mode=off \
+  -fplugin-arg-kad-ifcvt=on "$src/tests/kad14_gnu/nonlocal.c" -o nonlocal
+./nonlocal
 echo 'GNU explicit compilation tests passed'

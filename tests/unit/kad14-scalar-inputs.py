@@ -27,7 +27,8 @@ one_option = between(driver, "      if (collect_scalars)", "      if (o.opt_inde
 # The missing-symbol mode exercises a component without the optional query.
 source = """
 #include "kad-product-abi.h"
-#include "kad-install.h"
+template<class F> void* kad_object_pointer(F f) { return reinterpret_cast<void*>(f); }
+template<class F> F kad_function_pointer(void* p) { return reinterpret_cast<F>(p); }
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -54,6 +55,13 @@ static void run_driver() {
   }
 }
 int main() {
+  const unsigned budgets[] = {KAD_EARLY_INLINING_V12, KAD_MAX_INLINE_AUTO_V12, KAD_INLINE_UNIT_GROWTH_V12};
+  for (unsigned option : budgets) {
+    assert(!kad_oe_option_value_valid_v12(option, -1));
+    assert(kad_oe_option_value_valid_v12(option, 0));
+    assert(kad_oe_option_value_valid_v12(option, 65536));
+    assert(!kad_oe_option_value_valid_v12(option, 65537));
+  }
   for (unsigned mode = 0; mode < 5; ++mode) {
     present = mode != 4;
     roles = mode & 3;
@@ -86,6 +94,6 @@ with tempfile.TemporaryDirectory() as temp:
     code.write_text(source)
     exe = folder / ("test.exe" if os.name == "nt" else "test")
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                    "-D__linux__=1", "-DENABLE_PLUGIN=1", "-I" + str(ADAPTER / "common"),
+                    "-D__linux__=1", "-DENABLE_PLUGIN=1", "-I" + str(ADAPTER / "common"), "-I" + str(ROOT / "include"),
                     str(code), "-o", str(exe)], check=True)
     subprocess.run([exe], check=True)
