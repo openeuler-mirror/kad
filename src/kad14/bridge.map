@@ -1,0 +1,21 @@
+KAD_OE_3 { global: kad_oe_frontend_decide_v3; local: *; };
+KAD_OE_4 { global: kad_oe_lto_v4; } KAD_OE_3;
+KAD_GNU_1 { global: kad_gnu_frontend_decide_v1; };
+KAD_GNU_2 { global: kad_gnu_lto_v2; } KAD_GNU_1;
+KAD_OE_5 { global: kad_oe_driver_v5; kad_oe_context_check_v5; kad_oe_frontend_v5; };
+KAD_OE_6 { global: kad_oe_frontend_v6; kad_oe_lto_v6; kad_oe_function_v6; } KAD_OE_5;
+KAD_OE_7 { global: kad_oe_frontend_v7; kad_oe_bolt_function_v7; } KAD_OE_6;
+KAD_OE_8 { global: kad_oe_driver_v8; kad_oe_frontend_v8; kad_oe_bolt_origin_v8; kad_oe_bolt_link_v8; } KAD_OE_7;
+KAD_COMPONENT_1 { global: kad14_component_identity_v1; plugin_is_GPL_compatible; };
+KAD_COMPONENT_2 { global: kad14_component_identity_v2; } KAD_COMPONENT_1;
+KAD_OE_9 { global: kad_oe_driver_v9; } KAD_OE_8;
+KAD_OE_10 { global: kad_oe_frontend_v10; kad_oe_function_v10; kad_oe_lto_v10; } KAD_OE_9;
+KAD_OE_11 { global: kad_oe_frontend_v11; kad_oe_function_v11; kad_oe_lto_v11; } KAD_OE_10;
+KAD_OE_12 { global: kad_oe_frontend_v12; kad_oe_function_v12; kad_oe_lto_v12; kad_oe_driver_v12; } KAD_OE_11;
+KAD_OE_API_1 { global: kad_oe_frontend_api_v1; kad_oe_function_api_v1; kad_oe_lto_api_v1; kad_oe_driver_api_v1; } KAD_OE_12;
+KAD_OE_BOLT_API_1 { global: kad_oe_bolt_arguments_v1; } KAD_OE_8;
+
+KAD_COMPILER_1 { global: kad14_compiler_attach_v1; };
+KAD_GUARD_COMPAT_1 { global: kad14_guard_compat_v1; };
+KAD_OE_FUNCTION_API_2 { global: kad_oe_function_api_v2; } KAD_OE_API_1;
+KAD_OE_NATIVE_INPUTS_1 { global: kad_oe_native_inputs_v1; } KAD_OE_API_1;
