@@ -47,9 +47,9 @@ static inline uint32_t kad_oe_source_capabilities_v12(void) {
  * remain native facts and are restored verbatim, never synthesized here. */
 static inline int kad_oe_option_value_valid_v12(unsigned option, int32_t value) {
  if (option >= KAD_OPTIONS_V12) return 0;
- if (option == KAD_ALIGN_FUNCTIONS_V12) return value >= 0 && value <= 65536;
- if (option == KAD_EARLY_INLINING_V12 || option == KAD_MAX_INLINE_AUTO_V12
-     || option == KAD_INLINE_UNIT_GROWTH_V12) return value >= 0;
+ if (option == KAD_ALIGN_FUNCTIONS_V12 || option == KAD_EARLY_INLINING_V12
+     || option == KAD_MAX_INLINE_AUTO_V12 || option == KAD_INLINE_UNIT_GROWTH_V12)
+   return value >= 0 && value <= 65536;
  return value == 0 || value == 1;
 }
 typedef struct KadOeFrontendRequestV12 {

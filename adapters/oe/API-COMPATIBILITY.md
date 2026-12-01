@@ -30,3 +30,9 @@ Native LTO carries saved optimization values. `kad_oe_lto_api_v1` requires a com
 ## Package updates
 
 Compiler and source compatibility identifiers remain stable across compatible model, recipe and package revisions. Each compilation uses one component generation. Updates and rollbacks must keep that generation available until all of its users finish.
+
+The V6 function filter, V7 BOLT function filter and V8 BOLT origin and link
+symbols remain available to existing ABI consumers. This release reports these
+actions as unavailable and leaves native compilation and linking to GCC. The
+V1 BOLT argument query returns a borrowed option list; querying it does not
+select an optimization.
