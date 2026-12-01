@@ -38,9 +38,7 @@ def render(raw,digest,contract,main_guard):
  assembly=f".ifndef __kad_emitted_{key}\n.set __kad_emitted_{key},1\n"+"\n".join(lines)+"\n.endif\n"
  return assembly,entry,startup
 
-def generate(args,p,policy_bytes):
- main_guard=getattr(args,"protection_contract","legacy-effect-v1")=="main-decision-v1"
- if args.development_test:raise ValueError("PlatformPolicyV1 has no development-test authorization")
+def project_policy(p,digest):
  if type(p.get("version")) is not int or p["version"]!=1:raise ValueError("policy version")
  if p.get("roles") not in ({"native":"aarch64","cross-aarch64":"x86_64"},{"native":"aarch64"}):raise ValueError("policy roles")
  target=p.get("target",{})
@@ -62,14 +60,21 @@ def generate(args,p,policy_bytes):
   entries.append("{"+",".join(str(v) for v in [*key,states[e["state"]],e["variant_min"],e["variant_max"],e["revision_min"],e["revision_max"]])+"}")
   if e["state"]=="SUPPORTED":accepted.append(list(key))
  if not entries:raise ValueError("empty CPU policy")
- out=args.out.resolve();out.mkdir(parents=True,exist_ok=True)
- digest=sha(policy_bytes);source=Path(__file__).with_name("platform")/"target_guard.c";header=source.with_name("target_guard.h")
  projection="/* SPDX-License-Identifier: MIT; generated policy projection */\n#pragma once\n#include <stdint.h>\n"
  for name,value in [("id",p["policy_id"]),("sha",digest),("os",p["os"]),("version",p["os_version"])]:projection+="static const char kad_platform_policy_"+name+"[]="+json.dumps(value)+";\n"
  projection+="typedef struct {unsigned implementer,part,state,variant_min,variant_max,revision_min,revision_max;} KadPlatformPolicyEntry;\n"
  projection+="static const KadPlatformPolicyEntry kad_platform_entries[]={"+",".join(entries)+"};\n"
  projection+="static const uint64_t kad_platform_required_hwcap="+str(p["required_hwcap"])+"ULL,kad_platform_required_hwcap2="+str(p["required_hwcap2"])+"ULL;\n"
  projection+="#define KAD_PLATFORM_LINUX_ABI "+str(int(p.get("environment_contract")=="linux-native-abi-v2"))+"\n"
+ return projection,accepted
+
+def generate(args,p,policy_bytes):
+ main_guard=getattr(args,"protection_contract","legacy-effect-v1")=="main-decision-v1"
+ if args.development_test:raise ValueError("PlatformPolicyV1 has no development-test authorization")
+ digest=sha(policy_bytes)
+ projection,accepted=project_policy(p,digest)
+ out=args.out.resolve();out.mkdir(parents=True,exist_ok=True)
+ source=Path(__file__).with_name("platform")/"target_guard.c";header=source.with_name("target_guard.h")
  write(out/"policy_runtime_generated.h",projection)
  (out/"target_guard.c").write_bytes(source.read_bytes().replace(b"\r\n",b"\n"));(out/"target_guard.h").write_bytes(header.read_bytes().replace(b"\r\n",b"\n"))
  effective_flags=FLAGS+(["-DKAD_MAIN_DECISION_GUARD"] if main_guard else [])
