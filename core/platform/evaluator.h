@@ -24,12 +24,4 @@ std::string sha256(const std::string&);
 std::string read_file(const std::string&, size_t limit=65535);
 std::vector<unsigned> parse_cpu_set(const std::string&);
 uint64_t parse_midr(const std::string&);
-json result_json(int, const KadPlatformResultV1&);
-}
-
-namespace kad::platform {
-const std::string& frozen_policy_bytes();
-const PlatformPolicyV1& frozen_policy();
-KadPlatformResultV1 compile_live(uint32_t role,uint32_t family,const std::string& tcid,
- const std::string& triple,bool toolchain_valid,bool lp64=true,bool little=true,bool target_valid=true);
 }

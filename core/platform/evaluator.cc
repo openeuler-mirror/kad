@@ -239,36 +239,4 @@ json collect_linux(const std::string& role) {
 #endif
   return j;
 }
-json result_json(int rc,const KadPlatformResultV1& r){return {{"abi_rc",rc},{"status",r.status==KAD_PLATFORM_QUALIFIED?"QUALIFIED":r.status==KAD_PLATFORM_DENIED?"DENIED":"UNKNOWN"},{"error",r.error},{"reason",r.reason},{"policy_id",r.policy_id},{"policy_sha256",r.policy_sha256},{"evidence",r.evidence}};}
 }
-extern "C" KadStatus kad_platform_evaluate_v1(const char* f,size_t fn,const char* p,size_t pn,const char* digest,uint32_t stage,KadPlatformResultV1* r) {
-  if(!r||r->size<sizeof(KadPlatformResultV1)||r->abi_version!=1)return KAD_E_ABI;
-  *r=KadPlatformResultV1{};r->size=sizeof(*r);r->abi_version=1;r->status=KAD_PLATFORM_UNKNOWN;
-  try {
-    if(!f||!p||!digest||!fn||!pn||fn>1048576||pn>1048576||std::strlen(digest)!=64)throw std::runtime_error("ABI_INPUT");
-    auto policy=kad::platform::policy_from_bytes(std::string(p,pn),digest); auto facts=kad::platform::facts_from_json(kad::platform::json::parse(f,f+fn));
-    *r=kad::platform::evaluate(facts,policy,stage);return 0;
-  }catch(const std::exception& e){r->error=KAD_E_INTEGRITY;std::snprintf(r->reason,sizeof(r->reason),"%s",e.what());return KAD_E_INTEGRITY;}
-  catch(...){r->error=KAD_E_INTEGRITY;std::snprintf(r->reason,sizeof(r->reason),"INTERNAL_ERROR");return KAD_E_INTEGRITY;}
-}
-
-struct KadPlatformFactsV1 {std::string bytes;};
-extern "C" KadStatus kad_platform_collect_v1(uint32_t role,KadPlatformFactsV1**out) {
- if(!out)return KAD_E_ARGUMENT;
- *out=nullptr;
- if(role!=KAD_ROLE_NATIVE&&role!=KAD_ROLE_CROSS_AARCH64)return KAD_E_ARGUMENT;
- try {
-  auto result=new KadPlatformFactsV1;
-  try {result->bytes=kad::platform::collect_linux(role==KAD_ROLE_NATIVE?"native":"cross-aarch64").dump();}
-  catch(...){delete result;throw;}
-  *out=result;return KAD_OK;
- }catch(const std::bad_alloc&){return KAD_E_RESOURCE;}
- catch(...){return KAD_E_INTEGRITY;}
-}
-extern "C" KadStatus kad_platform_facts_bytes_v1(const KadPlatformFactsV1*handle,KadBytesV1*out) {
- if(!handle)return KAD_E_ARGUMENT;
- if(!out||out->size<sizeof(*out)||out->abi_version!=1)return KAD_E_ABI;
- out->data=reinterpret_cast<const uint8_t*>(handle->bytes.data());out->length=handle->bytes.size();
- return KAD_OK;
-}
-extern "C" void kad_platform_facts_release_v1(KadPlatformFactsV1*handle){delete handle;}
