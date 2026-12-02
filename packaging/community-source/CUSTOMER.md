@@ -8,7 +8,9 @@ KAD RPM 适用于原生 AArch64 Linux。准备包含兼容接入的 GCC4OE 14.3.
 
 GNU 配套工具链的源码配方是 `packaging/gnu14-devel/gcc-gnu14-kad-devel.spec`，上游版本 14.3.0、配方 Release 2，默认驱动为 `/opt/kad-toolchains/gnu14/bin/gcc`。从 KAD RPM 提供方取得其构建时使用的工具链二进制，或在自有工具链上重新构建 KAD。插件按实际使用的 C、C++、Fortran 和 LTO 编译器角色核对 ELF Build ID；相同版本的独立构建也需要核对。
 
-GCC4OE 需要包含对应扩展接口的 14.3.1 编译器。源码基线、配套补丁和构建步骤见 `packaging/oe-extension-devel/README.md`。其中 `gcc-oe14-extension-devel-1-7` 提供构建所需的头文件，使用时还需同一接口的编译器。发行仓中的二进制包名、完整版本和下载渠道须由实际发行方公布。
+GCC4OE 14.3.1 的驱动和前端需包含 KAD 扩展加载接口，并与扩展的布局兼容。使用已集成该接口且与 KAD 配套的发行构建时，可直接安装 KAD RPM。配套编译器的包名和下载渠道以发行方公布的信息为准。
+
+自行构建时，可在 `openeuler/gcc` 的 `gcc-14` 基线 `e358ddfa` 上应用 `gcc4oe-extension-v1.patch`，步骤见 `packaging/oe-extension-devel/README.md`。编译扩展须使用与宿主匹配的开发头，参考构建由 `gcc-oe14-extension-devel-1-7` 提供这些头文件。
 
 本版在鲲鹏 920B 和 950 上支持自动增强。其他 AArch64 处理器可在满足安装依赖时安装此包，编译使用原生优化。下面的首用检查验证实际增强，请在受支持的处理器上执行。
 
@@ -37,7 +39,7 @@ int main(void)
 EOF
 ```
 
-**GCC4OE** 在安装后自动接入。运行随包首用检查，再编译示例：
+**使用兼容的 GCC4OE 构建时**，安装 KAD 后会自动接入。运行随包首用检查，再编译示例：
 
 ```bash
 bash /usr/share/kad/first-use/kad-first-use.sh oe gcc &&
@@ -57,6 +59,8 @@ bash /usr/share/kad/first-use/kad-first-use.sh gnu gcc &&
 
 ## 不兼容与部署
 
+配套 GCC4OE 的指针 `dynamic_cast` 会检查当前对象。如果旧版 GCC4OE 仍按虚表地址缓存转换结果，而程序卸载、重载动态库时可能复用这些地址，请用 `-fno-unsafe-dynamic-cast-cache` 重新编译相关 C++ 源文件，并重新链接库和程序。升级编译器后也需重编含旧缓存的对象文件。
+
 GCC4OE 可加 `-fkad=off` 使用编译器原生优化。GNU 如果直接指定插件，失配或卸载后应移除 `-fplugin`。需要自动回退的 GNU 工程可用 CMake 3.20 及以上版本和 Unix Makefiles 或 Ninja，将 `/usr/share/kad/cmake/KADGNU.cmake` 复制到项目的 `cmake/`，并在定义源码目标 `app` 后加入：
 
 ```cmake
@@ -69,6 +73,8 @@ kad_gnu_enable(TARGETS app)
 ```cmake
 kad_gnu_enable(LTO TARGETS core app)
 ```
+
+使用 GCC 原生并行 LTO 时，请在构建机安装 GNU make（openEuler 包名为 `make`），并确保构建环境能找到 `make`。即使上层工程使用 Ninja，GCC 在链接时也可能调用 `make`。
 
 使用普通编译的多目标工程可写为 `kad_gnu_enable(TARGETS core app)`。CMake 配置时显示 `KAD GNU: enabled` 表示使用配套插件，`KAD GNU: native` 表示使用原生配置。如果 GCC 升级或重建后失配，恢复增强需换回配套工具链或用对应开发头重编配套插件。若链接诊断要求重编，请从源码重建相关对象、静态库和程序。
 
