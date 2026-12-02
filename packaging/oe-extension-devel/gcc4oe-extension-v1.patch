@@ -626,7 +626,7 @@ index b7b93c0a8..3f90609c9 100644
  
  When building a cross compiler, it is not generally possible to do a
 diff --git a/gcc/gcc.cc b/gcc/gcc.cc
-index 3e2b84bfe..dec26ec77 100644
+index 3e2b84bfe..2a4be4385 100644
 --- a/gcc/gcc.cc
 +++ b/gcc/gcc.cc
 @@ -50,6 +50,10 @@ compilation is specified by a string called a "spec".  */
@@ -804,7 +804,7 @@ index 3e2b84bfe..dec26ec77 100644
  /* Run the spec machinery on each input file.  */
  
  void
-@@ -9206,6 +9290,45 @@ driver::do_spec_on_infiles () const
+@@ -9206,6 +9290,48 @@ driver::do_spec_on_infiles () const
      }
  }
  
@@ -819,7 +819,7 @@ index 3e2b84bfe..dec26ec77 100644
 +  bool mismatch = false;
 +  if (kad_install_active ())
 +    {
-+      bool c = false, cxx = false, has_link_input = false;
++      bool c = false, cxx = false, fortran = false, has_link_input = false;
 +      for (int i = 0; i < n_infiles; ++i)
 +	{
 +	  if (explicit_link_files[i])
@@ -829,6 +829,8 @@ index 3e2b84bfe..dec26ec77 100644
 +	      const char *lang = infiles[i].incompiler->suffix;
 +	      c |= !strcmp (lang, "@c") || !strcmp (lang, "@cpp-output");
 +	      cxx |= !strcmp (lang, "@c++") || !strcmp (lang, "@c++-cpp-output");
++	      fortran |= !strcmp (lang, "@f77") || !strcmp (lang, "@f77-cpp-input")
++			 || !strcmp (lang, "@f95") || !strcmp (lang, "@f95-cpp-input");
 +	    }
 +	}
 +      const auto compatible = [] (const char *name)
@@ -839,7 +841,8 @@ index 3e2b84bfe..dec26ec77 100644
 +	  return result;
 +	};
 +      mismatch = has_link_input && ((c && !compatible ("cc1"))
-+				    || (cxx && !compatible ("cc1plus")));
++				    || (cxx && !compatible ("cc1plus"))
++				    || (fortran && !compatible ("f951")));
 +    }
 +  if (mismatch || env.get (OE_LTO_SOURCE_ROLE_MISMATCH_ENV))
 +    xputenv (mismatch ? OE_LTO_SOURCE_ROLE_MISMATCH_ENV "=1"
@@ -850,7 +853,7 @@ index 3e2b84bfe..dec26ec77 100644
  /* If we have to run the linker, do it now.  */
  
  void
-@@ -9300,6 +9423,7 @@ driver::maybe_run_linker (const char *argv0) const
+@@ -9300,6 +9426,7 @@ driver::maybe_run_linker (const char *argv0) const
  			     "%<-fuse-linker-plugin%>, but %s not found",
  			     LTOPLUGINSONAME);
  	      linker_plugin_file_spec = convert_white_space (temp_spec);

@@ -15,8 +15,8 @@ import tempfile
 
 BASE_COMMIT = "e358ddfaf65292e7c989a75f77dadb4c50ca1b23"
 BASE_TREE = "f566bd35febdf7e0ddb83f2b2e6f2c6526fe1071"
-CANDIDATE_COMMIT = "96371beabf7e6aa52e546983c65bc7a69932526e"
-CANDIDATE_TREE = "d5c2d669083497a9c856f1addccae44d7c318012"
+CANDIDATE_COMMIT = "6209525a8d7d666cd6b232955bdd1f047ebbf8f3"
+CANDIDATE_TREE = "768d265f964350f60db3176a15f1f77a7b3f0671"
 UPSTREAM = "https://gitcode.com/openeuler/gcc"
 PATCH_NAME = "gcc4oe-extension-v1.patch"
 SPEC_NAME = "gcc-oe14-extension-source.spec"
@@ -55,7 +55,9 @@ def prepare(repo, output):
         sources.mkdir(parents=True)
         specs.mkdir()
         archive = sources / ("gcc4oe-" + BASE_COMMIT + ".tar.gz")
-        command = [*git, "archive", "--format=tar", "--prefix=gcc4oe-source/", BASE_COMMIT]
+        # Use LF for text paths that leave the archive line endings unspecified.
+        command = [*git, "-c", "core.eol=lf", "archive", "--format=tar",
+                   "--prefix=gcc4oe-source/", BASE_COMMIT]
         with (subprocess.Popen(command, stdout=subprocess.PIPE) as producer,
               archive.open("wb") as payload,
               gzip.GzipFile(filename="", fileobj=payload, mode="wb", mtime=0) as compressed):

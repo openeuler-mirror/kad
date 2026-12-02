@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 %global debug_package %{nil}
 %global gcc_base e358ddfaf65292e7c989a75f77dadb4c50ca1b23
-%global gcc_revision 96371beabf7e6aa52e546983c65bc7a69932526e
-%global gcc_tree d5c2d669083497a9c856f1addccae44d7c318012
+%global gcc_revision 6209525a8d7d666cd6b232955bdd1f047ebbf8f3
+%global gcc_tree 768d265f964350f60db3176a15f1f77a7b3f0671
 Name: gcc-oe14-extension-devel
 Version: 1
 Release: 7%{?dist}

@@ -4,7 +4,7 @@ This AArch64 build dependency supplies the plugin headers for KAD's GCC4OE drive
 
 ## Build from the public GCC4OE source
 
-The source recipe applies the included patch to the upstream `gcc-14` baseline `e358ddfaf65292e7c989a75f77dadb4c50ca1b23`. The resulting tree is `d5c2d669083497a9c856f1addccae44d7c318012`, corresponding to integration commit `96371beabf7e6aa52e546983c65bc7a69932526e`. Building from the baseline and patch requires only the public upstream checkout.
+The source recipe applies the included patch to the upstream `gcc-14` baseline `e358ddfaf65292e7c989a75f77dadb4c50ca1b23`. The resulting tree is `768d265f964350f60db3176a15f1f77a7b3f0671`, corresponding to integration commit `6209525a8d7d666cd6b232955bdd1f047ebbf8f3`. Building from the baseline and patch requires only the public upstream checkout.
 
 ```sh
 git init gcc4oe-upstream
