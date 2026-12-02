@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+/* Change an identifier when its interface or behavior changes. */
+#define KAD14_OE_COMPAT_KEY "5f8f4081b4366730e19b9af7513fd3cec763ff9605be6e595dbfb4f1e0e7a3b3"
+#define KAD14_GNU_COMPAT_KEY "614e847574b23b95747e2ff7eed7f557f513978552527816505761ed3f8c96ce"
+#define KAD14_OE_LTO_COMPAT "95f667f9e08d0439014068b8bc4ef901abb44760269054a01c6b44e9f16592b9"
+#define KAD14_GNU_LTO_COMPAT "5ab99f78dc0010053a40b6c45d9c749b112d52ab0d8549e4d58f8862be803924"
+#define KAD14_LTO_SEMANTICS "4f6d92219abdbcc3e0dbb01e2ca09549e5a44eb905f65d500aef93e86cc9191b"

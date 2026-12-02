@@ -1,0 +1,42 @@
+{
+  "schema": "PlatformPolicyV1",
+  "version": 1,
+  "policy_id": "kad14-linux-d02-d06-v2",
+  "os": "linux",
+  "os_version": "native-abi",
+  "required_hwcap": 2051,
+  "required_hwcap2": 0,
+  "roles": {
+    "native": "aarch64"
+  },
+  "target": {
+    "arch": "aarch64",
+    "os": "linux",
+    "abi": "lp64",
+    "endian": "little",
+    "profiles": [
+      "aarch64-linux-lp64-base-v1"
+    ]
+  },
+  "entries": [
+    {
+      "implementer": 72,
+      "part": 3330,
+      "state": "SUPPORTED",
+      "variant_min": 0,
+      "variant_max": 15,
+      "revision_min": 0,
+      "revision_max": 15
+    },
+    {
+      "implementer": 72,
+      "part": 3334,
+      "state": "SUPPORTED",
+      "variant_min": 0,
+      "variant_max": 15,
+      "revision_min": 0,
+      "revision_max": 15
+    }
+  ],
+  "environment_contract": "linux-native-abi-v2"
+}

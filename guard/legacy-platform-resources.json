@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "reason": "Compatibility with previously generated resources.",
+  "resources": [
+    {
+      "contract": "d14fdede8bc1bb2f054218ba367706f61fc67c77e8bb7d572adc97c08649916e",
+      "policy": "c6b4c02369c69602d4f5062a51dbd4136cd5dd2d2d95a5f92f032024141d583e",
+      "raw_sha256": "cabc229dc1f35dcf1a788194ea0e86245ccd73ef6394bcca42fb351c0d8206c6",
+      "template_sha256": "b161239bc24d77b414e75533a563deef93190abadb14ec989a7f4d93ad45fbbf",
+      "assembly_sha256": "10fec72d9f29c58fd033c8a308013e0af315ab0b8d36e3075c5957735f30ca55",
+      "flags": [
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-march=armv8-a",
+        "-mtune=generic",
+        "-mabi=lp64",
+        "-mlittle-endian",
+        "-fPIC",
+        "-fno-lto",
+        "-fno-ident",
+        "-fno-stack-protector",
+        "-fno-common",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-ffixed-x18",
+        "-mbranch-protection=standard",
+        "-DKAD_PLATFORM_EMBED",
+        "-DKAD_MAIN_DECISION_GUARD"
+      ],
+      "protection": {
+        "implementation": "platform-target-guard-v1",
+        "policy_sha256": "c6b4c02369c69602d4f5062a51dbd4136cd5dd2d2d95a5f92f032024141d583e",
+        "scope": "visible-main",
+        "trigger": "final-protected-plan",
+        "version": 1
+      }
+    },
+    {
+      "contract": "e42cbe3036c64540ac70e701fb230c3000230a8948b76e3579616784092811bd",
+      "policy": "c6b4c02369c69602d4f5062a51dbd4136cd5dd2d2d95a5f92f032024141d583e",
+      "raw_sha256": "cabc229dc1f35dcf1a788194ea0e86245ccd73ef6394bcca42fb351c0d8206c6",
+      "template_sha256": "b161239bc24d77b414e75533a563deef93190abadb14ec989a7f4d93ad45fbbf",
+      "assembly_sha256": "ab15dbbbe1bac5075d5bea003adb23484faf558d0d1b4ec729b0e30b66b76b34",
+      "flags": [
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-march=armv8-a",
+        "-mtune=generic",
+        "-mabi=lp64",
+        "-mlittle-endian",
+        "-fPIC",
+        "-fno-lto",
+        "-fno-ident",
+        "-fno-stack-protector",
+        "-fno-common",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-ffixed-x18",
+        "-mbranch-protection=standard",
+        "-DKAD_PLATFORM_EMBED",
+        "-DKAD_MAIN_DECISION_GUARD"
+      ],
+      "protection": {
+        "implementation": "platform-target-guard-v1",
+        "policy_sha256": "c6b4c02369c69602d4f5062a51dbd4136cd5dd2d2d95a5f92f032024141d583e",
+        "scope": "visible-main",
+        "trigger": "final-protected-plan",
+        "version": 1
+      }
+    }
+  ]
+}
