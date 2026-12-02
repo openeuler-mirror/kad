@@ -284,9 +284,6 @@ kad_oe_driver_api_v1(const KadOeDriverRequestApiV1* r, KadOeDriverResponseV12* o
   for (uint32_t i=0;i<r->scalar_count;++i)
     if (r->scalars[i].origin!=KAD_OE_EXPLICIT_V3
         || r->scalars[i].capabilities!=KAD_OE_READ_V1) return 1;
-  // Driver requests expose decoded native intent.  The component may evolve
-  // its invocation policy here while retaining this fixed external entry;
-  // the current release keeps the established sealed invocation semantics.
   return kad_oe_driver_v12(&r->original,out);
   } catch (...) {
     *out={sizeof *out,12,nullptr,0,0,{},0,0};

@@ -434,8 +434,7 @@ kad_oe_frontend_v8(const KadOeFrontendRequestV8* r, KadOeFrontendResponseV6* out
   q.function_sections=field(r->options[KAD_SECTIONS_V8]);q.ipa_ra=field(r->options[KAD_IPA_RA_V8]);
   q.align_jumps=field(r->options[KAD_JUMPS_V8]);q.align_labels=field(r->options[KAD_LABELS_V8]);
   q.align_loops=field(r->options[KAD_LOOPS_V8]);
-  // Explicit native custom BOLT recipes stay native. They cannot silently
-  // replace the fixed automatic selection/debug/protection recipe.
+  // Keep the user's explicit BOLT settings.
   if (r->native_bolt_custom) q.auto_bolt.function_allows_change=0;
   KadOeFrontendResponseV7 result{};result.size=sizeof result;result.abi_version=7;
   const int status=kad_oe_frontend_v7(&q,&result);
