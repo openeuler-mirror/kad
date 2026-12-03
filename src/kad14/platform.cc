@@ -7,8 +7,7 @@ namespace kad14 {
 Platform observe_platform() noexcept {
 #if defined(__linux__) && defined(__aarch64__)
   try {
-    // Reuse the actual Linux collector, including all online MIDRs and its
-    // before/after CPU+affinity stability checks. No old policy/TCID is reused.
+    // The collector checks online MIDRs and CPU affinity for stability.
     const auto f = kad::platform::facts_from_json(kad::platform::collect_linux("native"));
     return detail::evaluate_platform(f);
   } catch (...) { return Platform::unknown; }
