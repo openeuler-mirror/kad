@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+{
+  global:
+    plugin_is_GPL_compatible;
+    gcc_optimization_provider_v1;
+    kad14_install_resolve_v1;
+    kad14_install_info_v1;
+    kad14_install_symbol_v1;
+    kad14_install_check_adapter_v1;
+    kad14_install_oe_extension_v1;
+    kad14_install_release_v1;
+  local: *;
+};
