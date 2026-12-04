@@ -31,7 +31,7 @@ python3 packaging/community-source/prepare-customer-rpm.py \
 - GCC4OE 适配库需要 `gcc-oe14-extension-devel = 1`。配方从固定的公开 GCC4OE 修订和随附补丁生成开发头。openEuler 14.3.1 工具集还需要匹配的 `gcc-toolset-14-libgcc` 及提供 `libisl.so.23` 的发行包。[GCC4OE 开发包](../oe-extension-devel/README.md)
 - GNU 插件需要 `kad-build-gnu-devel = 14.3.0`。从 GNU 官方归档构建的 `gcc-gnu14-kad-devel` 提供三种语言的驱动和匹配的插件头。[GNU 开发包](../gnu14-devel/README.md)
 
-社区配方要求指定两族全部六个编译器路径，以及在目标构建环境可解析的 `--oe-buildrequires` 和 `--gnu-buildrequires`。每个包或能力单列一个参数。同族驱动须来自匹配安装。GNU 插件头默认通过所选编译器查找，也可用 `kad_gnu_plugin_include` 指定。`--jobs` 和 RPM 并行宏控制构建并行度。
+社区配方要求指定两族全部六个编译器路径，以及在目标构建环境可解析的 `--oe-buildrequires` 和 `--gnu-buildrequires`。每个包或能力单列一个参数。有其他配套的 GCC4OE 14.3.1 开发头时，可重复传入 `--oe-extension-variant-include /path/to/include`，一并构建对应的适配库实现。`--oe-extension-cxx` 可指定构建这些适配库的 C++ 编译器。同族驱动须来自匹配安装。GNU 插件头默认通过所选编译器查找，也可用 `kad_gnu_plugin_include` 指定。`--jobs` 和 RPM 并行宏控制构建并行度。
 
 需要覆盖编译器路径时，生成签名请求与验签封包须传入相同的 `kad_oe_*` 和 `kad_gnu_*` 宏。以下示例覆盖 GCC4OE 的三个驱动路径。
 

@@ -93,9 +93,10 @@ def parse_args():
     signing.add_argument('--public-key', type=Path, help='release verification key')
     signing.add_argument('--use-maintainer-key', action='store_true',
                          help='derive the package public key from the supplied maintainer key')
-    for name in ['oe-gcc', 'oe-gxx', 'oe-gfortran', 'oe-extension-include',
+    for name in ['oe-gcc', 'oe-gxx', 'oe-gfortran', 'oe-extension-include', 'oe-extension-cxx',
                  'gnu-gcc', 'gnu-gxx', 'gnu-gfortran', 'gnu-plugin-include']:
         p.add_argument('--' + name, type=Path)
+    p.add_argument('--oe-extension-variant-include', type=Path, action='append')
     p.add_argument('--jobs', type=int, default=2)
     a = p.parse_args()
     if a.jobs < 1:
@@ -114,11 +115,13 @@ def effective_metadata(a):
     metadata = json.loads(a.input.read_text())
     if metadata.get('customer_mode') is not True:
         raise ValueError('customer inventory mode is required')
-    for name in ['oe_gcc', 'oe_gxx', 'oe_gfortran', 'oe_extension_include',
+    for name in ['oe_gcc', 'oe_gxx', 'oe_gfortran', 'oe_extension_include', 'oe_extension_cxx',
                  'gnu_gcc', 'gnu_gxx', 'gnu_gfortran', 'gnu_plugin_include']:
         value = getattr(a, name)
         if value is not None:
             metadata[name] = str(value)
+    if a.oe_extension_variant_include is not None:
+        metadata['oe_extension_variant_includes'] = [str(path) for path in a.oe_extension_variant_include]
     return metadata
 
 

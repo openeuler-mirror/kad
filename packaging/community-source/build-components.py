@@ -29,10 +29,10 @@ def remove_plugin_runpath(plugin, work):
     script.write_text('file(RPATH_REMOVE FILE "${plugin}")\n', encoding='utf-8')
     subprocess.run(['cmake', '-Dplugin=' + str(plugin), '-P', script], check=True)
     if dynamic_tags() != (needed, []):
-        raise ValueError('GNU plugin RPATH removal changed its dynamic dependencies')
+        raise ValueError(f'RPATH removal changed the dynamic dependencies of {plugin.name}')
     data = plugin.read_bytes()
     if any(path and os.fsencode(path) in data for path in paths):
-        raise ValueError('GNU plugin retains the SDK runtime search path')
+        raise ValueError(f'{plugin.name} retains the SDK runtime search path')
 
 
 def write_gnu_host_pairing(source, build, gcc, gxx, gfortran):
@@ -73,10 +73,17 @@ def customer_build(m,source,work,jobs,input_path):
   stem='KAD14_' if family=='OE' else 'KAD14_GNU_'
   for option,value in values.items():command.append('-D'+stem+option+'='+str(value))
  run(command);run(['cmake','--build',build,'--target','kad14_core','kad14_install','kadctl_native14','--parallel',jobs])
- run([sys.executable,source/'packaging/community-source/build-oe-extensions.py',
-      '--gxx',compilers['OE']['DRIVER_GXX'],
+ oe_cxx = pathlib.Path(m.get('oe_extension_cxx', compilers['OE']['DRIVER_GXX'])).resolve(strict=True)
+ oe_command=[sys.executable,source/'packaging/community-source/build-oe-extensions.py',
+      '--gxx',oe_cxx,
       '--include',m.get('oe_extension_include','/usr/include/gcc-oe14-extension/1'),
-      '--source',source/'plugins/kad14-oe','--output',build])
+      '--source',source/'plugins/kad14-oe','--output',build]
+ for include_path in m.get('oe_extension_variant_includes', []):
+  oe_command.extend(['--variant-include', include_path])
+ run(oe_command)
+ if m.get('oe_extension_cxx'):
+  for role in ('oe-driver.so', 'oe-frontend.so'):
+   remove_plugin_runpath(build / role, work)
  gnu_gcc = compilers['GNU']['DRIVER_GCC']
  gnu_gxx = compilers['GNU']['DRIVER_GXX']
  include = (pathlib.Path(m['gnu_plugin_include']) if m.get('gnu_plugin_include')
