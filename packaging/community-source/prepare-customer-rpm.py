@@ -62,6 +62,8 @@ def main():
     destination.add_argument('--distdir', type=Path)
     for name in ['oe-gcc', 'oe-gxx', 'oe-gfortran', 'gnu-gcc', 'gnu-gxx', 'gnu-gfortran']:
         p.add_argument('--' + name)
+    p.add_argument('--oe-extension-cxx')
+    p.add_argument('--oe-extension-variant-include', action='append')
     p.add_argument('--gnu-plugin-include')
     p.add_argument('--bundle-version', default='1.0.0')
     p.add_argument('--component-version', required=True)
@@ -100,10 +102,13 @@ def main():
         p.error('valid Git commit or tag in the source repository required')
     metadata = dict(customer_mode=True, component_version=a.component_version)
     for name in ['oe_gcc', 'oe_gxx', 'oe_gfortran', 'gnu_gcc', 'gnu_gxx', 'gnu_gfortran',
-                 'gnu_plugin_include']:
+                 'gnu_plugin_include', 'oe_extension_cxx']:
         value = getattr(a, name)
         if value is not None:
             metadata[name] = linux_path(p, value)
+    if a.oe_extension_variant_include:
+        metadata['oe_extension_variant_includes'] = [linux_path(p, path)
+                                                    for path in a.oe_extension_variant_include]
     compiler_roles = ('gcc', 'gxx', 'gfortran')
     if a.publication in ('review', 'community'):
         if not a.oe_buildrequires or not a.gnu_buildrequires:
